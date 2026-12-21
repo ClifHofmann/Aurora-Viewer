@@ -4035,6 +4035,7 @@ uninstall-kind-chosen-cache = Cache (folder you chose)
 uninstall-kind-logs = Logs
 uninstall-kind-instances = Status files of the running viewers
 uninstall-kind-media-plugins = Media plugins
+uninstall-kind-translate-models = Chat translation models
 uninstall-kind-ffmpeg-pack = ffmpeg downloaded for the Director’s recording
 uninstall-kind-bug-reports = Saved bug reports
 uninstall-kind-transcripts = Chat history (folder you chose)
