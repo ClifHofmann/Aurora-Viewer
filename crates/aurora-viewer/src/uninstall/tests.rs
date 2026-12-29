@@ -912,7 +912,7 @@ fn every_folder_the_viewer_writes_in_its_data_folder_is_listed() {
     for file in files.iter().filter(|f| !ours.contains(f)) {
         written.extend(data_folders_written(&std::fs::read_to_string(file).expect("source")));
     }
-    let writers: [(&str, Kind, Option<PathBuf>); 6] = [
+    let writers: [(&str, Kind, Option<PathBuf>); 7] = [
         ("logs", Kind::Logs, Some(crate::logging::logs_dir())),
         ("instances", Kind::Instances, Some(crate::instances::folder())),
         ("media-plugins", Kind::MediaPlugins, Some(crate::settings::media_plugins_dir())),
