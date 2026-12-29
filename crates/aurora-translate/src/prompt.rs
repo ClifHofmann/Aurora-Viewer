@@ -138,12 +138,20 @@ pub fn chat_prompt_parts(target: Language) -> (String, String) {
 /// back to the general Gemma 3 translation turn so lines already in `target`
 /// or `skip` are returned unchanged.
 pub fn prompt_parts_for(template: Template, body: &str, target: Language, skip: &[Language]) -> (String, String) {
+    prompt_parts_from(template, body, None, target, skip)
+}
+
+/// [`prompt_parts_for`] with the language its writer is known to use
+/// (`speaker.rs`): it stands for the source of a line whose own words do not
+/// say it surely, in a script that language is written in.
+pub fn prompt_parts_from(template: Template, body: &str, known: Option<Language>, target: Language, skip: &[Language]) -> (String, String) {
     match template {
         Template::ChatMl => chat_prompt_parts_with_skip(target, skip),
         Template::Gemma3 => gemma3_prompt_parts(target, skip),
         Template::TranslateGemma => {
-            let detected = crate::lang::detect_among(body, &Language::ALL)
-                .and_then(|d| d.language)
+            let detected = crate::lang::confident(body)
+                .or_else(|| known.filter(|&k| crate::lang::detect_among(body, &[k]).is_some()))
+                .or_else(|| crate::lang::detect_among(body, &Language::ALL)?.language)
                 .filter(|&lang| lang != target && !skip.contains(&lang));
             match detected {
                 Some(source) => translate_gemma_prompt_parts(source, target),
@@ -200,6 +208,22 @@ fn translate_gemma_prompt_parts(source: Language, target: Language) -> (String, 
     );
     let after = format!("{GEMMA_END_OF_TURN}\n{GEMMA_START_OF_TURN}model\n");
     (before, after)
+}
+
+/// The prompt that asks the model which language `body` is written in, cut
+/// where the text goes (`Engine::name_language`).
+pub fn language_question_parts(template: Template) -> (String, String) {
+    let ask = "Which language are these chat messages written in? \
+               Answer with the English name of the language only.\n\n";
+    match template {
+        Template::ChatMl => (format!("{IM_START}user\n{ask}"), format!("{IM_END}\n{IM_START}assistant\n")),
+        Template::Gemma3 | Template::TranslateGemma => (
+            format!("{GEMMA_BOS}{GEMMA_START_OF_TURN}user\n{ask}"),
+            format!("{GEMMA_END_OF_TURN}\n{GEMMA_START_OF_TURN}model\n"),
+        ),
+        Template::HunyuanMt => (format!("{HY_BOS}{HY_USER}{ask}"), HY_ASSISTANT.to_owned()),
+        Template::HunyuanMt7b => (format!("{HY7B_BOS}{ask}"), HY7B_EXTRA0.to_owned()),
+    }
 }
 
 /// Splits an IRC-style emote: `/me waves` → (`"/me "`, `"waves"`). Only the
@@ -317,6 +341,22 @@ mod tests {
         assert!(before.starts_with("<|im_start|>system\n"));
         assert!(before.ends_with("Translate into German:\n\n"));
         assert_eq!(after, "<|im_end|>\n<|im_start|>assistant\n");
+    }
+
+    #[test]
+    fn translategemma_takes_the_writers_language_for_an_unclear_line() {
+        let source = |body, known| {
+            let (before, _) = prompt_parts_from(Template::TranslateGemma, body, known, Language::German, &[]);
+            Language::ALL
+                .into_iter()
+                .find(|l| before.contains(&format!("a professional {} (", l.english_name())))
+        };
+        let short = "me mandas un tp porfa";
+        assert_eq!(crate::lang::confident(short), None, "unclear on its own");
+        assert_eq!(source(short, Some(Language::Spanish)), Some(Language::Spanish));
+        // a line that says its language itself, or in another script
+        assert_eq!(source("こんばんは！", Some(Language::Spanish)), Some(Language::Japanese));
+        assert_ne!(source(short, Some(Language::Japanese)), Some(Language::Japanese));
     }
 
     #[test]

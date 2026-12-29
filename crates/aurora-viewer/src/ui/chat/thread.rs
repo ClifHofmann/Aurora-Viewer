@@ -414,6 +414,7 @@ fn roomy_row(
                     let color = name_color(env, th, line, who);
                     name_label(ui, env, line, name, color, who, text_w * 0.6);
                     tags(ui, p, th, line, who);
+                    super::translation::language_tag(ui, env, line);
                     let time = when(line);
                     if th.times && !time.is_empty() {
                         let behind = super::select::head_begin(ui);
@@ -530,6 +531,7 @@ fn compact_row(
                     let lead = |ui: &mut egui::Ui| {
                         name_label(ui, env, line, name, name_color, who, max);
                         tags(ui, p, th, line, who);
+                        super::translation::language_tag(ui, env, line);
                     };
                     if size > text_size {
                         // a message of emoji alone has rows as tall as its

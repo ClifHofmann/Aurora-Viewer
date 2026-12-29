@@ -30,7 +30,7 @@
 
 use super::{ChatUi, LineEnv};
 use crate::theme::Palette;
-use crate::world::ChatLine;
+use crate::world::{ChatKind, ChatLine};
 use aurora_translate::Language;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -147,6 +147,16 @@ pub struct Translations {
     pub outgoing: Language,
     /// Per-conversation overrides (`Service::frame` updates this each frame).
     pub conversations: HashMap<uuid::Uuid, crate::translate::EffectiveConversation>,
+    /// The language each resident writes in, as learned (`Service::frame`
+    /// updates this each frame). A private conversation has its resident's
+    /// id; a group's or a conference's is no resident's, never in it.
+    pub learned: std::sync::Arc<crate::translate::learned::Languages>,
+    /// Who spoke last in each conversation.
+    pub spoken: crate::translate::Spoken,
+    /// The flags are shown beside the names.
+    pub flags: bool,
+    /// The language the user reads: those who write in it have no tag.
+    pub reader: Language,
     fields: HashMap<Option<uuid::Uuid>, Field>,
     /// Taken by the app each frame.
     pub asks: Vec<Ask>,
@@ -174,6 +184,10 @@ impl Default for Translations {
             button: false,
             outgoing: Language::English,
             conversations: HashMap::new(),
+            learned: Default::default(),
+            spoken: HashMap::new(),
+            flags: true,
+            reader: Language::English,
             fields: HashMap::new(),
             asks: Vec::new(),
             chosen: None,
@@ -186,13 +200,61 @@ impl Default for Translations {
 }
 
 impl Translations {
-    /// Outgoing translation target for `conversation`, preferring its
-    /// configured peer language when one is set.
+    /// Outgoing translation target for `conversation`: its peer language
+    /// chosen by hand, else the one learned, else the general one.
     pub fn outgoing_for(&self, conversation: Option<uuid::Uuid>) -> Language {
-        conversation
-            .and_then(|id| self.conversations.get(&id))
-            .and_then(|c| c.peer_language)
-            .unwrap_or(self.outgoing)
+        self.peer_language(conversation).unwrap_or(self.outgoing)
+    }
+
+    /// The language of a conversation itself, chosen by hand or learned.
+    fn peer_language(&self, conversation: Option<uuid::Uuid>) -> Option<Language> {
+        let id = conversation?;
+        let chosen = self.conversations.get(&id).and_then(|c| c.peer_language);
+        chosen.or_else(|| self.learned.get(&id).copied())
+    }
+
+    /// "Automatic" for a conversation: the language learned, when it is.
+    pub fn automatic(&self, conversation: uuid::Uuid) -> String {
+        match self.learned.get(&conversation) {
+            Some(language) => aurora_i18n::tr!("ui-chat-translate-peer-learned", language = language.native_name()),
+            None => aurora_i18n::tr!("ui-chat-translate-peer-auto").to_owned(),
+        }
+    }
+
+    /// The languages of those who spoke last in a conversation, the latest
+    /// first; not the user's own.
+    fn spoken_here(&self, conversation: Option<uuid::Uuid>) -> Vec<Language> {
+        let mut found = Vec::new();
+        for id in self.spoken.get(&conversation).into_iter().flatten() {
+            if let Some(&language) = self.learned.get(id)
+                && language != self.reader
+                && !found.contains(&language)
+            {
+                found.push(language);
+            }
+        }
+        found
+    }
+
+    /// The outgoing language chosen in the button's menu: for this
+    /// conversation alone (None: "Automatic" again), or from the nearby chat
+    /// the general one.
+    fn choose(&mut self, conversation: Option<uuid::Uuid>, language: Option<Language>) {
+        let Some(id) = conversation else {
+            if let Some(language) = language {
+                self.outgoing = language;
+                self.chosen = Some(language);
+            }
+            return;
+        };
+        let mut rule = self.conversations.get(&id).copied().unwrap_or_default();
+        rule.peer_language = language;
+        if rule == Default::default() {
+            self.conversations.remove(&id);
+        } else {
+            self.conversations.insert(id, rule);
+        }
+        self.chosen_conversation = Some((id, rule));
     }
 
     /// The translation of a line, when it came and may be shown.
@@ -361,6 +423,31 @@ fn shown_text(translation: &str, name: &str) -> (String, bool) {
     }
 }
 
+/// The language a line's writer is known to use, when it is not the
+/// reader's.
+fn foreign_writer(t: &Translations, line: &ChatLine) -> Option<Language> {
+    // (nor a speaker `@shownames` hid: the tag would tell who it is)
+    if !t.flags || !matches!(line.kind, ChatKind::Local(_) | ChatKind::Im) || line.anonymous() {
+        return None;
+    }
+    t.learned.get(&line.source).copied().filter(|&l| l != t.reader)
+}
+
+/// After a name: the flag of the language its owner writes in, as learned.
+pub(super) fn language_tag(ui: &mut egui::Ui, env: &LineEnv, line: &ChatLine) {
+    let Some(language) = env.translations.and_then(|t| foreign_writer(t, line)) else {
+        return;
+    };
+    // as tall as the capitals of the name beside it
+    let height = crate::ui::fonts::chat_size(ui.ctx(), 10.0).round();
+    let size = egui::vec2((height * super::flags::ASPECT).round(), height);
+    let row = crate::ui::fonts::chat_size(ui.ctx(), 15.0);
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(size.x, row), egui::Sense::hover());
+    let flag = egui::Align2::CENTER_CENTER.align_size_within_rect(size, rect);
+    super::flags::paint(ui.painter(), flag, language, env.p.muted_dim);
+    resp.on_hover_text(aurora_i18n::tr!("ui-chat-translate-writes-in", language = language.native_name()));
+}
+
 /// The side of the machine translation's mark.
 const MARK: f32 = 13.0;
 
@@ -450,26 +537,48 @@ pub(super) fn button(ui: &egui::Ui, resp: &egui::Response, p: &Palette, st: &mut
             ui.ctx().memory_mut(|m| m.request_focus(field));
         }
         crate::ui::menu::separator(ui, p);
-        crate::ui::menu::submenu(ui, p, "language", aurora_i18n::tr!("ui-chat-translate-into"), true, |ui| {
-            let active = t.outgoing_for(conversation);
-            let has_peer = conversation
-                .and_then(|id| t.conversations.get(&id))
-                .is_some_and(|c| c.peer_language.is_some());
-            for language in Language::ALL {
+        let into = crate::ui::menu::submenu_heading(ui, p, "language", aurora_i18n::tr!("ui-chat-translate-into"), true, |ui| {
+            let mut choice = None;
+            // the one chosen by hand; the nearby chat has the general one
+            let active = match conversation {
+                Some(id) => t.conversations.get(&id).and_then(|c| c.peer_language),
+                None => Some(t.outgoing),
+            };
+            let mut row = |ui: &mut egui::Ui, language: Language| {
                 let label = format!("{} ({})", language.native_name(), language.code());
-                if crate::ui::menu::check(ui, p, "", &label, active == language, true) {
-                    if has_peer && let Some(id) = conversation {
-                        let mut rule = t.conversations.get(&id).copied().unwrap_or_default();
-                        rule.peer_language = Some(language);
-                        t.conversations.insert(id, rule);
-                        t.chosen_conversation = Some((id, rule));
-                    } else {
-                        t.outgoing = language;
-                        t.chosen = Some(language);
-                    }
+                let flag = |painter: &egui::Painter, icon: egui::Rect| {
+                    let size = egui::vec2(icon.width(), icon.width() / super::flags::ASPECT);
+                    super::flags::paint(painter, egui::Rect::from_center_size(icon.center(), size), language, p.muted_dim);
+                };
+                if crate::ui::menu::check_painted(ui, p, &flag, &label, active == Some(language)) {
+                    choice = Some(Some(language));
+                }
+            };
+            let here = t.spoken_here(conversation);
+            // (in a private conversation "Automatic" is that language)
+            if !here.is_empty() && conversation.is_none_or(|id| !t.learned.contains_key(&id)) {
+                crate::ui::menu::section(ui, p, aurora_i18n::tr!("ui-chat-translate-spoken-here"));
+                for language in here {
+                    row(ui, language);
+                }
+                crate::ui::menu::separator(ui, p);
+            }
+            for language in Language::ALL {
+                row(ui, language);
+            }
+            if let Some(id) = conversation {
+                crate::ui::menu::separator(ui, p);
+                if crate::ui::menu::check(ui, p, "language", &t.automatic(id), active.is_none(), true) {
+                    choice = Some(None);
                 }
             }
+            if let Some(language) = choice {
+                t.choose(conversation, language);
+            }
         });
+        if t.demo_menu {
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique(DEMO_INTO), into.rect));
+        }
         if crate::ui::menu::item(ui, p, "settings-filled", aurora_i18n::tr!("ui-chat-translate-settings")) {
             t.open_settings = true;
         }
@@ -478,11 +587,17 @@ pub(super) fn button(ui: &egui::Ui, resp: &egui::Response, p: &Palette, st: &mut
 
 /// Where `AURORA_DEMO_TRANSLATE=…:menu` finds the translate button.
 const DEMO_BUTTON: &str = "translate_button_demo";
+/// And `…:into` the row of its languages.
+const DEMO_INTO: &str = "translate_into_demo";
 
 /// `AURORA_DEMO_TRANSLATE=…:menu`: a right click on the translate button
 /// (`demo::translate::MENU`).
 pub(super) fn demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
     let at = crate::demo::translate::MENU;
+    if frame == at + 20 && crate::demo::translate::into() {
+        let row = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(DEMO_INTO)));
+        return row.map(|r| egui::Event::PointerMoved(r.center())).into_iter().collect();
+    }
     if !(at..=at + 2).contains(&frame) || !crate::demo::translate::menu() {
         return Vec::new();
     }
@@ -512,7 +627,7 @@ pub(super) fn wanted(st: &ChatUi) -> bool {
 /// `AURORA_DEMO_TRANSLATE=…:outgoing`: the demo's text typed in the field,
 /// then translated, once the field is shown.
 pub(super) fn demo_type(st: &mut ChatUi, draft: &mut String) {
-    if st.selected.is_none()
+    if (st.selected.is_none() || crate::demo::translate::languages())
         && let Some(text) = st.translations.demo_outgoing.take()
     {
         *draft = text;
@@ -524,7 +639,7 @@ pub(super) fn demo_type(st: &mut ChatUi, draft: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::{ChatKind, Origin};
+    use crate::world::Origin;
 
     fn line(source: u128, text: &str) -> ChatLine {
         ChatLine {
@@ -570,6 +685,50 @@ mod tests {
         assert_eq!(t.shown(&hola), None);
         t.target = None;
         assert_eq!(t.shown(&hola), None);
+    }
+
+    #[test]
+    fn only_residents_of_another_language_have_its_tag() {
+        let id = uuid::Uuid::from_u128;
+        let t = Translations {
+            learned: std::sync::Arc::new([(id(1), Language::Spanish), (id(2), Language::German)].into()),
+            reader: Language::German,
+            ..Default::default()
+        };
+        assert_eq!(foreign_writer(&t, &line(1, "Hola")), Some(Language::Spanish));
+        assert_eq!(foreign_writer(&t, &line(2, "Hallo")), None, "the reader's own");
+        assert_eq!(foreign_writer(&t, &line(3, "Hola")), None, "not known");
+        let mut own = line(1, "Hola");
+        own.kind = ChatKind::OWN;
+        assert_eq!(foreign_writer(&t, &own), None);
+    }
+
+    #[test]
+    fn a_choice_in_a_group_is_that_groups_alone() {
+        let id = uuid::Uuid::from_u128;
+        let group = Some(id(50));
+        let mut t = Translations {
+            learned: std::sync::Arc::new([(id(1), Language::Spanish), (id(2), Language::German), (id(3), Language::French)].into()),
+            reader: Language::German,
+            outgoing: Language::English,
+            ..Default::default()
+        };
+        t.spoken.insert(group, [id(3), id(2), id(4), id(1)].into());
+        assert_eq!(t.spoken_here(group), [Language::French, Language::Spanish]);
+        assert_eq!(t.spoken_here(None), []);
+        t.choose(group, Some(Language::French));
+        assert_eq!(t.outgoing_for(group), Language::French);
+        assert_eq!(t.outgoing_for(None), Language::English);
+        assert_eq!(t.chosen, None);
+        // "Automatic" again leaves no rule
+        t.choose(group, None);
+        assert_eq!(t.outgoing_for(group), Language::English);
+        assert!(t.conversations.is_empty());
+        assert_eq!(t.chosen_conversation, Some((id(50), Default::default())));
+        // the nearby chat's is the general one
+        t.choose(None, Some(Language::Italian));
+        assert_eq!(t.chosen, Some(Language::Italian));
+        assert_eq!(t.outgoing_for(group), Language::Italian);
     }
 
     #[test]
@@ -696,6 +855,9 @@ mod tests {
         };
         let id = uuid::Uuid::from_u128(9);
         assert_eq!(t.outgoing_for(Some(id)), Language::English);
+        // the language learned, then the one chosen by hand over it
+        t.learned = std::sync::Arc::new([(id, Language::Spanish)].into());
+        assert_eq!(t.outgoing_for(Some(id)), Language::Spanish);
         t.conversations.insert(
             id,
             crate::translate::EffectiveConversation {

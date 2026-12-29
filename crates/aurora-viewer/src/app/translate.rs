@@ -77,6 +77,10 @@ impl App {
             })
             .map(|m| m.id);
         self.options_ui.translate_status = status;
+        if std::mem::take(&mut self.options_ui.translate_forget) {
+            self.translation.forget_languages(&eff);
+        }
+        self.options_ui.translate_known = self.translation.languages_known(&eff);
     }
 
     /// Each frame, whatever the screen: what Preferences asks of the

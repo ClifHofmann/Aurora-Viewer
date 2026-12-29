@@ -36,6 +36,12 @@
 //! - the line shows at once, its translation under it when it comes
 //!   (`ui/chat/translation.rs`).
 //!
+//! The language each resident writes in is learned from their lines
+//! (`Service::hear`, `learned.rs`), whichever of the two directions is on.
+//! It is what the field's button translates into in a private conversation
+//! whose language was not chosen by hand, and it tells the model, and the
+//! lines left untranslated, what a short line does not say by itself.
+//!
 //! The model is loaded with the first line or field translation after a
 //! model file is set, and dropped when "Translate incoming chat" goes off;
 //! with it off, the field's button keeps the model for `OUTGOING_KEEP`
@@ -46,13 +52,16 @@
 
 pub mod catalog;
 pub mod download;
+pub mod learned;
 
 pub use crate::translate_settings::{ConversationMode, ConversationRule, DEFAULT_LANGUAGE, Settings};
 
 use crate::ui::chat::translation::{Ask, LineKey, Status, Translations};
 use crate::world::{ChatKind, ChatLine, Origin, World};
 use aurora_net::ChatType;
+use aurora_translate::speaker::{Named, Speaker};
 use aurora_translate::{Config, Event, Kind, Language, Outcome, Request, Translator};
+use learned::Learned;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
@@ -160,6 +169,12 @@ pub struct Effective {
     pub tokenizer: Option<PathBuf>,
     /// The model comes from `AURORA_TRANSLATE_MODEL`.
     pub model_from_env: bool,
+    /// The residents' languages are learned, and their flags shown.
+    pub recognize: bool,
+    pub flags: bool,
+    /// The languages learned are kept for the next sessions (not in the
+    /// demo, whose residents are made up).
+    pub remember: bool,
 }
 
 pub fn effective(s: &Settings, demo: bool, env: &Env, interface: &str) -> Effective {
@@ -198,6 +213,9 @@ pub fn effective(s: &Settings, demo: bool, env: &Env, interface: &str) -> Effect
         model,
         tokenizer: env.tokenizer.clone(),
         model_from_env: env.model.is_some(),
+        recognize: s.recognize,
+        flags: s.flags,
+        remember: !demo,
     }
 }
 
@@ -225,13 +243,20 @@ pub enum Skip {
 /// Whether a line is translated into `target`, and why not.
 #[cfg(test)]
 pub fn skip(line: &ChatLine, target: Language, ignored: &[Language]) -> Option<Skip> {
-    skip_with_mode(line, target, ignored, ConversationMode::Default)
+    skip_with_mode(line, target, ignored, ConversationMode::Default, None)
 }
 
 /// [`skip`] with a per-conversation override (`ConversationMode::Never` skips
 /// every line; `ConversationMode::Always` skips only non-chat / empty lines,
-/// never by detected language).
-pub fn skip_with_mode(line: &ChatLine, target: Language, ignored: &[Language], mode: ConversationMode) -> Option<Skip> {
+/// never by detected language). `known`: the language its writer is known to
+/// use, which a line too short to be sure of is in when it leans to it.
+pub fn skip_with_mode(
+    line: &ChatLine,
+    target: Language,
+    ignored: &[Language],
+    mode: ConversationMode,
+    known: Option<Language>,
+) -> Option<Skip> {
     if line.origin != Origin::Live {
         return Some(Skip::History);
     }
@@ -251,7 +276,9 @@ pub fn skip_with_mode(line: &ChatLine, target: Language, ignored: &[Language], m
     match mode {
         ConversationMode::Never => Some(Skip::IgnoredLanguage),
         ConversationMode::Always => None,
-        ConversationMode::Default => match aurora_translate::lang::confident(&line.text) {
+        ConversationMode::Default => match aurora_translate::lang::confident(&line.text)
+            .or_else(|| known.filter(|&k| aurora_translate::lang::leans_to(&line.text, k)))
+        {
             Some(lang) if lang == target => Some(Skip::InTarget),
             Some(lang) if ignored.contains(&lang) => Some(Skip::IgnoredLanguage),
             _ => None,
@@ -339,6 +366,16 @@ const RELEASE_AFTER: Duration = Duration::from_secs(1);
 /// The lines asked or answered, so that none is asked twice.
 const MAX_KNOWN: usize = 4096;
 
+/// The residents whose last lines are kept in memory, those heard last.
+const MAX_SPEAKERS: usize = 512;
+
+/// Who spoke last in each conversation (None: the nearby chat), the latest
+/// first.
+pub type Spoken = HashMap<Option<uuid::Uuid>, VecDeque<uuid::Uuid>>;
+
+/// The residents kept of a conversation in [`Spoken`].
+const MAX_SPOKEN: usize = 24;
+
 /// The working set and private bytes of the process, for the log.
 fn memory() -> String {
     match crate::sys_probe::process_memory() {
@@ -362,6 +399,19 @@ pub struct Service {
     known: HashMap<LineKey, bool>,
     order: VecDeque<LineKey>,
     last_outgoing: Option<Instant>,
+    /// Where the reading of the lines for their language stands: on its own,
+    /// since it goes on with "Translate incoming chat" off.
+    heard: Scan,
+    /// The residents heard in this session, with their last line's time.
+    speakers: HashMap<uuid::Uuid, (SystemTime, Speaker)>,
+    /// Those who spoke and whose language the model may have to say.
+    doubtful: VecDeque<uuid::Uuid>,
+    /// The request that asks the model for a resident's language.
+    question: Option<(u64, uuid::Uuid)>,
+    /// The model is not one to ask (`Engine::names_languages`).
+    names_nothing: bool,
+    /// The languages learned, read at the first use.
+    learned: Option<Learned>,
     /// The memory before the model's load, and whether its first
     /// translation (which packs the weights) was logged.
     before_load: Option<String>,
@@ -446,11 +496,26 @@ impl Service {
             }
             self.before_load = None;
             self.first_logged = false;
+            self.names_nothing = false;
             self.configured = wanted.clone();
         }
         if let Some(t) = &self.translator {
             t.configure(wanted.clone());
         }
+
+        // who writes in which language
+        if eff.recognize && eff.model.is_some() && (eff.incoming || eff.outgoing) {
+            self.heard.start(SystemTime::now());
+            self.hear(world, &mut ui.spoken, eff.remember);
+            self.ask_language();
+            ui.learned = self.learned.as_ref().map(Learned::languages).unwrap_or_default();
+        } else {
+            self.heard.stop();
+            ui.spoken.clear();
+            ui.learned = Default::default();
+        }
+        ui.flags = eff.flags;
+        ui.reader = eff.target;
 
         // the lines come in
         if eff.incoming && wanted.is_some() {
@@ -509,6 +574,7 @@ impl Service {
                         text,
                         target,
                         skip: Vec::new(),
+                        known: None,
                     });
                 }
                 (Ask::Translate { id, .. }, _) => ui.outgoing_done(id, Err(())),
@@ -537,6 +603,142 @@ impl Service {
         ui.conversations.clone_from(&eff.conversations);
     }
 
+    /// The languages learned, read from their file at the first use.
+    fn learned(slot: &mut Option<Learned>, remember: bool) -> &mut Learned {
+        slot.get_or_insert_with(|| {
+            if remember {
+                Learned::load(crate::settings::config_dir().join(learned::FILE))
+            } else {
+                Learned::default()
+            }
+        })
+    }
+
+    /// How many residents' languages are known, for Preferences.
+    pub fn languages_known(&mut self, eff: &Effective) -> usize {
+        Self::learned(&mut self.learned, eff.remember).count()
+    }
+
+    /// Forgets the languages learned, and the lines heard for them.
+    pub fn forget_languages(&mut self, eff: &Effective) {
+        Self::learned(&mut self.learned, eff.remember).forget();
+        self.speakers.clear();
+        self.doubtful.clear();
+        self.question = None;
+    }
+
+    /// Hears the residents' new lines, before any is left out for its
+    /// language: those in the target language tell theirs too.
+    fn hear(&mut self, world: &World, spoken: &mut Spoken, remember: bool) {
+        let learned = Self::learned(&mut self.learned, remember);
+        let today = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() / 86_400);
+        let nearby = std::iter::once((None, &world.chat, world.chat_clock));
+        let ims = world.social.ims.iter().map(|s| (Some(s.other), &s.lines, s.clock));
+        for (conversation, lines, clock) in nearby.chain(ims) {
+            for line in self.heard.take(conversation, lines, clock) {
+                if !matches!(line.kind, ChatKind::Local(_) | ChatKind::Im)
+                    || line.origin != Origin::Live
+                    || line.blocked
+                    || line.source.is_nil()
+                {
+                    continue;
+                }
+                let id = line.source;
+                let (last, speaker) = self.speakers.entry(id).or_insert_with(|| {
+                    let known = learned.language(id);
+                    if let Some(language) = known {
+                        learned.learn(id, language, today);
+                    }
+                    (line.time, known.map_or_else(Speaker::default, Speaker::knowing))
+                });
+                // a conversation renumbered is read again from its start
+                if line.time < *last {
+                    continue;
+                }
+                *last = line.time;
+                let here = spoken.entry(conversation).or_default();
+                if here.front() != Some(&id) {
+                    here.retain(|other| *other != id);
+                    here.push_front(id);
+                    here.truncate(MAX_SPOKEN);
+                }
+                if let Some(language) = speaker.hear(&line.text) {
+                    log::info!("translation: a resident's language learned ({})", language.code());
+                    learned.learn(id, language, today);
+                } else if !self.doubtful.contains(&id) {
+                    self.doubtful.push_back(id);
+                }
+            }
+        }
+        let open = |c: &Option<uuid::Uuid>| c.is_none_or(|id| world.social.ims.iter().any(|s| s.other == id));
+        self.heard.retain(open);
+        spoken.retain(|c, _| open(c));
+        while self.speakers.len() > MAX_SPEAKERS {
+            let Some(oldest) = self.speakers.iter().min_by_key(|(_, (last, _))| *last).map(|(id, _)| *id) else {
+                break;
+            };
+            self.speakers.remove(&oldest);
+        }
+    }
+
+    /// Puts the lines of one resident to the model, when they leave the
+    /// language unclear: with the model loaded already and nothing to
+    /// translate, one resident at a time.
+    fn ask_language(&mut self) {
+        if self.names_nothing {
+            self.doubtful.clear();
+        }
+        if self.doubtful.is_empty() || self.question.is_some() {
+            return;
+        }
+        let Some(t) = &self.translator else {
+            return;
+        };
+        if t.status() != aurora_translate::Status::Ready || t.pending() > 0 {
+            return;
+        }
+        while let Some(resident) = self.doubtful.pop_front() {
+            if let Some(text) = self.speakers.get_mut(&resident).and_then(|(_, s)| s.question()) {
+                let id = next_id();
+                self.question = Some((id, resident));
+                t.submit(Request {
+                    id,
+                    kind: Kind::Language,
+                    text,
+                    target: Language::English,
+                    skip: Vec::new(),
+                    known: None,
+                });
+                return;
+            }
+        }
+    }
+
+    /// The model's answer to `ask_language`.
+    fn language_named(&mut self, request: u64, outcome: &Outcome) {
+        let Some((_, resident)) = self.question.take_if(|(id, _)| *id == request) else {
+            return;
+        };
+        let named = match outcome {
+            Outcome::Named(Some(named)) => *named,
+            Outcome::Named(None) => {
+                self.names_nothing = true;
+                Named::Unclear
+            }
+            _ => Named::Unclear,
+        };
+        if let Some((last, speaker)) = self.speakers.get_mut(&resident)
+            && let Some(language) = speaker.answered(named)
+            && let Some(learned) = &mut self.learned
+        {
+            log::info!("translation: a resident's language learned from the model ({})", language.code());
+            let day = last.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400);
+            learned.learn(resident, language, day);
+        }
+    }
+
     /// The memory before the model's load, when it loads now.
     fn note_load(&mut self) {
         if self.before_load.is_none()
@@ -558,6 +760,7 @@ impl Service {
         conversations: &HashMap<uuid::Uuid, EffectiveConversation>,
     ) {
         let mut ask = Vec::new();
+        let learned = ui.learned.clone();
         {
             let mut read = |conversation: Option<uuid::Uuid>, lines, clock| {
                 let mode = conversation
@@ -568,8 +771,9 @@ impl Service {
                     if ui.has(&key) || self.known.contains_key(&key) {
                         continue;
                     }
-                    match skip_with_mode(line, target, skip_languages, mode) {
-                        None => ask.push((conversation, key, line.text.clone(), mode == ConversationMode::Always)),
+                    let known = learned.get(&line.source).copied();
+                    match skip_with_mode(line, target, skip_languages, mode, known) {
+                        None => ask.push((conversation, key, line.text.clone(), mode == ConversationMode::Always, known)),
                         Some(Skip::InTarget | Skip::IgnoredLanguage) => {
                             self.known.insert(key, true);
                             self.order.push_back(key);
@@ -591,7 +795,7 @@ impl Service {
         let Some(t) = &self.translator else {
             return;
         };
-        for (conversation, key, text, always) in ask {
+        for (conversation, key, text, always, known) in ask {
             if self.known.contains_key(&key) {
                 continue;
             }
@@ -605,6 +809,7 @@ impl Service {
                 text,
                 target,
                 skip: if always { Vec::new() } else { skip_languages.to_vec() },
+                known,
             });
         }
         while self.order.len() > MAX_KNOWN {
@@ -657,10 +862,12 @@ impl Service {
                 let what = match kind {
                     Kind::Incoming => "line",
                     Kind::Outgoing => "field",
+                    Kind::Language => "language",
                 };
                 match &outcome {
                     Outcome::Translated(_) => log::info!("translation {id} ({what}): shown{timing}"),
                     Outcome::Discarded(why) => log::info!("translation {id} ({what}): not shown, {}{timing}", why.reason()),
+                    Outcome::Named(_) => log::debug!("translation {id} ({what}): answered"),
                     Outcome::Failed(why) => log::warn!("translation {id} ({what}): failed ({why})"),
                     Outcome::Dropped => log::debug!("translation {id} ({what}): dropped"),
                 }
@@ -686,9 +893,10 @@ impl Service {
                             Outcome::Dropped | Outcome::Failed(_) => {
                                 self.known.remove(&key);
                             }
-                            Outcome::Discarded(_) => {}
+                            Outcome::Discarded(_) | Outcome::Named(_) => {}
                         }
                     }
+                    Kind::Language => self.language_named(id, &outcome),
                     Kind::Outgoing => ui.outgoing_done(
                         id,
                         match outcome {
@@ -882,13 +1090,64 @@ mod tests {
         );
         assert_eq!(skip(&im(german), Language::English, &[Language::French]), None);
         assert_eq!(
-            skip_with_mode(&im(german), Language::German, &[Language::German], ConversationMode::Always),
+            skip_with_mode(&im(german), Language::German, &[Language::German], ConversationMode::Always, None),
             None
         );
         assert_eq!(
-            skip_with_mode(&im("Hola"), Language::English, &[], ConversationMode::Never),
+            skip_with_mode(&im("Hola"), Language::English, &[], ConversationMode::Never, None),
             Some(Skip::IgnoredLanguage)
         );
+    }
+
+    #[test]
+    fn a_short_line_is_in_its_writers_language_when_it_leans_to_it() {
+        let skip = |text, known| skip_with_mode(&line(ChatKind::Im, text), Language::German, &[], ConversationMode::Default, known);
+        let short = "jo bin gleich wieder da";
+        assert_eq!(skip(short, None), None, "too short to be sure of");
+        assert_eq!(skip(short, Some(Language::German)), Some(Skip::InTarget));
+        assert_eq!(skip(short, Some(Language::French)), None);
+        // the same person in another language is translated
+        assert_eq!(skip("me mandas un tp porfa", Some(Language::German)), None);
+    }
+
+    /// Residents are heard once each line, whoever they are: not ours, not
+    /// objects, not an earlier session's lines; a change of the numbering
+    /// repeats nothing.
+    #[test]
+    fn residents_languages_are_learned_from_their_lines() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut service = Service::default();
+        service.heard.start(SystemTime::now() - Duration::from_secs(60));
+        let (ana, object) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let mut said = |kind, source, text: &str| {
+            let mut l = line(kind, text);
+            l.source = source;
+            world.chat.push_back(l);
+            world.chat_clock.pushed_back();
+        };
+        for text in [
+            "okay werde mir die mal anschauen",
+            "jo bin gleich wieder da",
+            "kannst du mir mal nen tp schicken",
+            "wer kommt mit zur party?",
+        ] {
+            said(ChatKind::Local(ChatType::Normal), ana, text);
+            said(ChatKind::Object(ChatType::Normal), object, text);
+        }
+        let mut spoken = Spoken::new();
+        service.hear(&world, &mut spoken, false);
+        assert_eq!(spoken[&None], [ana]);
+        let learned = |s: &Service, id| s.learned.as_ref().and_then(|l| l.language(id));
+        assert_eq!(learned(&service, ana), Some(Language::German));
+        assert_eq!(learned(&service, object), None);
+        assert_eq!(service.speakers.len(), 1);
+        // the model's word is taken only for the question asked
+        service.question = Some((5, ana));
+        service.language_named(4, &Outcome::Named(Some(Named::Ours(Language::French))));
+        assert_eq!(service.question, Some((5, ana)));
+        service.language_named(5, &Outcome::Named(None));
+        assert!(service.names_nothing && service.question.is_none());
+        assert_eq!(learned(&service, ana), Some(Language::German));
     }
 
     #[test]

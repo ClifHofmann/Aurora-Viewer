@@ -844,6 +844,19 @@ enum Lead<'a> {
     /// A picture in its own colours (an emoji), or a character when it has
     /// none.
     Picture(Option<&'a egui::TextureHandle>, &'a str),
+    /// A picture painted in the icon's place (a flag).
+    #[cfg(feature = "translate")]
+    Painted(&'a dyn Fn(&egui::Painter, egui::Rect)),
+}
+
+/// [`check`] with a picture painted in the icon's place.
+#[cfg(feature = "translate")]
+pub fn check_painted(ui: &mut Ui, p: &Palette, paint: &dyn Fn(&egui::Painter, egui::Rect), label: &str, checked: bool) -> bool {
+    let clicked = row_lead(ui, p, Lead::Painted(paint), label, true, End::Check(checked), false).clicked();
+    if clicked && !super::toolbar::commands::scanning() {
+        ui.close();
+    }
+    clicked
 }
 
 /// A row of a list of suggestions shown under the keyboard (the emoji of a
@@ -1011,6 +1024,8 @@ fn row_presented(
     let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(PAD + ICON * 0.5, 0.0), Vec2::splat(ICON));
     match lead {
         Lead::Icon(icon) => paint_icon(painter, icon, icon_rect, tint),
+        #[cfg(feature = "translate")]
+        Lead::Painted(paint) => paint(painter, icon_rect),
         Lead::Status(shape, color) => {
             // Cuts must be opaque, including over the hover wash (#744).
             super::presence::paint_mark(painter, icon_rect.center(), ICON * 0.38, shape, color, face);

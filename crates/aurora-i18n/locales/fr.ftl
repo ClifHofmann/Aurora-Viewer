@@ -4706,6 +4706,9 @@ ui-chat-translate-mode-always = Toujours traduire
 ui-chat-translate-mode-never = Ne jamais traduire
 ui-chat-translate-peer-language = Langue de l’interlocuteur
 ui-chat-translate-peer-auto = Automatique (Global)
+ui-chat-translate-peer-learned = Automatique ({ $language })
+ui-chat-translate-writes-in = Écrit en { $language } (reconnu d’après ses messages)
+ui-chat-translate-spoken-here = Langues parlées ici
 ui-chat-translate-restore = Remettre l’original
 ui-chat-translate-into = Traduire en
 ui-chat-translate-settings = Réglages de la traduction…
@@ -7100,7 +7103,18 @@ ui-options-translate-skip-none = Aucune
 ui-options-translate-outgoing-on = Traduire les messages envoyés
 ui-options-translate-outgoing-on-hint = Affiche le bouton de traduction à côté des champs des conversations. Le désactiver masque le bouton et arrête les traductions sortantes.
 ui-options-translate-outgoing = Traduire ce que j’écris en
-ui-options-translate-outgoing-hint = La langue du bouton de traduction à côté des champs des conversations (son clic droit la change aussi). La traduction remplace votre texte pour que vous la lisiez et la modifiiez ; rien n’est envoyé avant que vous l’envoyiez.
+ui-options-translate-outgoing-chat-hint = La langue du bouton de traduction à côté des champs des conversations. Son clic droit la change depuis le chat à proximité et, dans un IM ou un groupe, pour cette conversation seulement. La traduction remplace votre texte pour que vous la lisiez et la modifiiez ; rien n’est envoyé avant que vous l’envoyiez.
+ui-options-translate-recognize = Reconnaître les langues
+ui-options-translate-recognize-hint = Apprend dans quelle langue chaque résident écrit à partir de quelques-uns de ses messages, sur ce PC et avec n’importe quel modèle. Une conversation privée réglée sur Automatique est alors traduite dans cette langue, et les messages courts sont mieux traduits. Seuls son identifiant, la langue et le jour sont conservés, aucun texte.
+ui-options-translate-flags = Drapeaux à côté des noms
+ui-options-translate-flags-hint = Affiche le drapeau de la langue à côté des noms dans les conversations ; son infobulle nomme la langue. Les résidents qui écrivent dans votre langue n’en ont pas.
+ui-options-translate-known = Langues connues
+ui-options-translate-known-hint = Les résidents dont la langue a été reconnue, conservés pour vos prochaines sessions. Oublier les supprime tous ; ils sont reconnus à nouveau à partir de nouveaux messages.
+ui-options-translate-known-count = { $count ->
+    [one] { $count } résident
+   *[other] { $count } résidents
+}
+ui-options-translate-forget = Oublier
 ui-options-translate-model = Fichier du modèle
 ui-options-translate-model-hint-families = Un modèle Hy-MT3, Gemma 3 / TranslateGemma, Qwen2.5, Qwen3 Instruct (GGUF) ou NLLB-200 (safetensors) : téléchargez l’un des modèles dédiés proposés, ou choisissez un fichier avec son tokenizer.json à côté si nécessaire.
 ui-options-translate-model-none = Aucun fichier de modèle choisi.

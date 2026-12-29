@@ -23,6 +23,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use crate::engine::{Engine, TokenizerSource};
+use crate::speaker::Named;
 use crate::validate::Discard;
 use crate::{Language, threads};
 
@@ -52,6 +53,20 @@ pub enum Kind {
     Incoming,
     /// The user's own text, waited for: goes first, never dropped.
     Outgoing,
+    /// Which language lines are written in (`Speaker::question`): goes last,
+    /// and never loads the model.
+    Language,
+}
+
+impl Kind {
+    /// The place in the queue, the lowest first.
+    fn rank(self) -> u8 {
+        match self {
+            Kind::Outgoing => 0,
+            Kind::Incoming => 1,
+            Kind::Language => 2,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,9 +77,12 @@ pub struct Request {
     /// The text to translate; a leading `/me ` stays out of it and comes
     /// back in front of the translation.
     pub text: String,
+    /// (nothing to `Kind::Language`)
     pub target: Language,
     /// Additional languages to leave unchanged (incoming chat only).
     pub skip: Vec<Language>,
+    /// The language its writer is known to use (`speaker.rs`).
+    pub known: Option<Language>,
 }
 
 /// What the worker is doing, for the interface.
@@ -87,6 +105,9 @@ pub enum Outcome {
     Translated(String),
     /// The model answered, but its answer is not shown (`validate.rs`).
     Discarded(Discard),
+    /// The answer to a `Kind::Language`; None from a model that is not asked
+    /// (`Engine::names_languages`).
+    Named(Option<Named>),
     Failed(String),
     /// Never translated: dropped from a full queue, cancelled, or the
     /// feature turned off.
@@ -117,7 +138,7 @@ pub enum Event {
 }
 
 /// The waiting requests: the outgoing ones first, in order, then the
-/// incoming ones, in order, at most `cap` of those.
+/// incoming ones, in order, at most `cap` of those, then the languages asked.
 #[derive(Debug, Default)]
 pub struct Queue {
     items: VecDeque<Request>,
@@ -126,13 +147,9 @@ pub struct Queue {
 impl Queue {
     /// Adds a request; returns the incoming ones dropped to make room.
     pub fn push(&mut self, request: Request, cap: usize) -> Vec<Request> {
-        match request.kind {
-            Kind::Outgoing => {
-                let at = self.items.iter().take_while(|r| r.kind == Kind::Outgoing).count();
-                self.items.insert(at, request);
-            }
-            Kind::Incoming => self.items.push_back(request),
-        }
+        let rank = request.kind.rank();
+        let at = self.items.iter().take_while(|r| r.kind.rank() <= rank).count();
+        self.items.insert(at, request);
         let mut dropped = Vec::new();
         while self.items.iter().filter(|r| r.kind == Kind::Incoming).count() > cap {
             if let Some(at) = self.items.iter().position(|r| r.kind == Kind::Incoming)
@@ -440,6 +457,13 @@ struct Failed {
     why: String,
 }
 
+/// What the engine gave for a request.
+enum Answer {
+    Translation(crate::engine::Translation),
+    /// The model's words; None: stopped.
+    Language(Option<String>),
+}
+
 /// Loads the model if needed, then translates one request.
 fn translate(
     shared: &Shared,
@@ -450,6 +474,9 @@ fn translate(
     send: &dyn Fn(Event),
 ) -> (Outcome, Option<Timing>) {
     if loaded.is_none() {
+        if r.kind == Kind::Language {
+            return (Outcome::Dropped, None);
+        }
         if let Some(same) = failed.as_ref().filter(|f| f.config == config && f.attempt == attempt) {
             set_status(shared, &same.config, Status::Error(same.why.clone()));
             return (Outcome::Failed(same.why.clone()), None);
@@ -484,12 +511,26 @@ fn translate(
     };
     let id = r.id;
     let keep_going = || shared.abort.load(Ordering::Relaxed) != id;
+    if r.kind == Kind::Language && !l.engine.names_languages() {
+        return (Outcome::Named(None), None);
+    }
     let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
-        l.pool
-            .install(|| l.engine.translate_skipping(&r.text, r.target, &r.skip, &keep_going))
+        l.pool.install(|| {
+            if r.kind == Kind::Language {
+                l.engine.name_language(&r.text, &keep_going).map(Answer::Language)
+            } else {
+                l.engine
+                    .translate_skipping(&r.text, r.known, r.target, &r.skip, &keep_going)
+                    .map(Answer::Translation)
+            }
+        })
     }));
     match result {
-        Ok(Ok(t)) => {
+        Ok(Ok(Answer::Language(answer))) => {
+            let outcome = answer.map_or(Outcome::Dropped, |a| Outcome::Named(Some(Named::read(&a))));
+            (outcome, None)
+        }
+        Ok(Ok(Answer::Translation(t))) => {
             let timing = Some(Timing {
                 prompt_tokens: t.prompt_tokens,
                 generated_tokens: t.generated_tokens,
@@ -530,6 +571,7 @@ mod tests {
             text: format!("line {id}"),
             target: Language::English,
             skip: Vec::new(),
+            known: None,
         }
     }
 
@@ -545,6 +587,17 @@ mod tests {
         q.push(req(3, Kind::Incoming), 8);
         q.push(req(4, Kind::Outgoing), 8);
         assert_eq!(ids(&mut q), [2, 4, 1, 3]);
+    }
+
+    #[test]
+    fn a_language_is_asked_after_every_translation() {
+        let mut q = Queue::default();
+        q.push(req(1, Kind::Language), 1);
+        q.push(req(2, Kind::Incoming), 1);
+        q.push(req(3, Kind::Outgoing), 1);
+        let dropped: Vec<u64> = q.push(req(4, Kind::Incoming), 1).into_iter().map(|r| r.id).collect();
+        assert_eq!(dropped, [2]);
+        assert_eq!(ids(&mut q), [3, 4, 1]);
     }
 
     #[test]

@@ -19,6 +19,8 @@ impl Translations {
 
 pub(super) fn under_line(_ui: &mut egui::Ui, _env: &mut LineEnv, _line: &ChatLine, _name: &str) {}
 
+pub(super) fn language_tag(_ui: &mut egui::Ui, _env: &LineEnv, _line: &ChatLine) {}
+
 pub(super) fn width(_ui: &egui::Ui, _env: &LineEnv, _line: &ChatLine, _name: &str, _max: f32) -> f32 {
     0.0
 }

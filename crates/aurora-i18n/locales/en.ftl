@@ -4703,6 +4703,9 @@ ui-chat-translate-mode-always = Always translate
 ui-chat-translate-mode-never = Never translate
 ui-chat-translate-peer-language = Peer language
 ui-chat-translate-peer-auto = Automatic (Global)
+ui-chat-translate-peer-learned = Automatic ({ $language })
+ui-chat-translate-writes-in = Writes in { $language } (recognized from their lines)
+ui-chat-translate-spoken-here = Languages spoken here
 ui-chat-translate-status-off = Not loaded.
 ui-chat-translate-status-no-model = No model file chosen.
 ui-chat-translate-status-missing = The model file cannot be found.
@@ -7091,7 +7094,18 @@ ui-options-translate-skip-none = None
 ui-options-translate-outgoing-on = Translate outgoing messages
 ui-options-translate-outgoing-on-hint = Show the translate button beside the conversations' fields. Turning it off hides the button and stops outgoing translations.
 ui-options-translate-outgoing = Translate what I type into
-ui-options-translate-outgoing-hint = The language of the translate button beside the conversations' fields (its right click changes it too). The translation replaces your text to be read and edited; nothing is sent until you send it.
+ui-options-translate-outgoing-chat-hint = The language of the translate button beside the conversations' fields. Its right click changes it from the nearby chat, and in an IM or a group for that conversation alone. The translation replaces your text to be read and edited; nothing is sent until you send it.
+ui-options-translate-recognize = Recognize languages
+ui-options-translate-recognize-hint = Learns which language each resident writes in from a few of their lines, on this PC and with any model. A private conversation set to Automatic is then translated into that language, and short lines are translated better. Only their ID, the language and the day are kept, no chat text.
+ui-options-translate-flags = Flags beside names
+ui-options-translate-flags-hint = Shows the flag of the language beside the names in the conversations; its tooltip names the language. Residents who write in your own language have none.
+ui-options-translate-known = Languages known
+ui-options-translate-known-hint = The residents whose language was recognized, kept for your next sessions. Forget deletes them all; they are recognized again from new lines.
+ui-options-translate-known-count = { $count ->
+    [one] { $count } resident
+   *[other] { $count } residents
+}
+ui-options-translate-forget = Forget
 ui-options-translate-model = Model file
 ui-options-translate-model-hint-families = A Hy-MT3, Gemma 3 / TranslateGemma, Qwen2.5, Qwen3 Instruct (GGUF), or NLLB-200 (safetensors) model: download one of the specialized models offered, or choose a file with its tokenizer.json beside it when needed.
 ui-options-translate-model-none = No model file chosen.

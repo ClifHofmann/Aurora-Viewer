@@ -258,7 +258,13 @@ Cargo feature, off by default like `dlss`
 (`cargo run -p aurora-viewer --features aurora-viewer/translate -- …`): a
 viewer built without it has no translation, and the `AURORA_TRANSLATE_*`
 variables and `AURORA_DEMO_TRANSLATE` do nothing in it. Its settings stay
-in `settings.json` for a build that has it.
+in `settings.json` for a build that has it, and in `translation.json`
+beside it, which wins at the start: a viewer that does not know them writes
+`settings.json` back without them. The languages learned from the
+residents' lines are in `translation_languages.json` (an avatar's id, a
+language, a day; no chat text). `cargo run -p aurora-translate --example
+speakers` measures how soon a language is learned and, with
+`AURORA_TRANSLATE_MODEL`, how well that model names it.
 
 `AURORA_TRANSLATE_MODEL` names the model file of the local chat translation
 (Preferences › Chat › Translation) for this launch, over the setting, which it
@@ -8993,7 +8999,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_GAMING_MODE=<frame>[,<end>]` | From that frame, gaming mode is on as from its toolbar button: the Render pauses, the loop slows, with its notice and window title, until the window comes back in front or the `<end>` frame |
 | `AURORA_DEMO_IM_ANNOUNCE=1\|prefs` | Residents start typing IMs to us, then send them: the conversation announced before the message, and the unread count in the window title |
 | `AURORA_DEMO_MENTION=list\|names` | The chat bar's `@` list of residents to mention, or the prediction of a nearby resident's name |
-| `AURORA_DEMO_TRANSLATE=1[:im][:outgoing][:menu][:prefs][:off][:offer][:download][:downloading][:failed][:fetch]` | Foreign lines in the nearby chat and an IM, translated on this PC for the run (a build with `--features translate`, with `AURORA_TRANSLATE_MODEL`); the IM, a typed line translated, the translate button's menu, Preferences, translation turned off, or the model's download (its offer, its choice, under way, failed, from a server of this PC) |
+| `AURORA_DEMO_TRANSLATE=1[:im][:outgoing][:menu][:into][:prefs][:off][:languages][:nearby][:offer][:download][:downloading][:failed][:fetch]` | Foreign lines in the nearby chat and an IM, translated on this PC for the run (a build with `--features translate`, with `AURORA_TRANSLATE_MODEL`); the IM, a typed line translated, the translate button's menu, Preferences, translation turned off, or the model's download (its offer, its choice, under way, failed, from a server of this PC) |
 | `AURORA_DEMO_KEYWORDS=1\|sets\|prefs\|quiet\|quiet-alerts` | Keyword alerts on for the run: nearby chat, IM, group chat and object lines holding a keyword, coloured and with their sound, or the preferences' settings, the lines sent again and again; `quiet` with the objects' lines compact, out of the unread count and silent; `quiet-alerts` sounding their keyword |
 | `AURORA_DEMO_NOTIFS=1\|dnd\|list\|history\|legacy\|legacy-history\|legacy-list\|legacy-cleared\|object\|object-own\|object-group\|object-history\|legacy-object\|group-notice\|legacy-group-notice\|group-notice-saved\|group-notice-chat\|purchase\|purchase-open\|fees\|fees-answered\|fees-short\|pie-toasts\|legacy-pie-toasts` | Notification center: cards, burst, paused bell, history, Legacy toasts, object inventory offers, group notices, a delivered purchase, a group fee and a question to take L$, toasts a wider gap apart under a more transparent pie |
 | `AURORA_DEMO_NOTIF_WIDTH=<px>` | Aurora's notification center widened to that width for the run, nothing saved |
@@ -10822,7 +10828,7 @@ Viewer's upload window.
   text green (in memory only, from frame 60): their keyword lines must
   still be orange, the keyword colour winning as in LLViewerChat::getChatColor
   (#3879), and Tess's line without a keyword green.
-- **`AURORA_DEMO_TRANSLATE=1[:im][:outgoing][:menu][:prefs][:off][:offer][:download][:downloading][:failed][:fetch]`**: the local
+- **`AURORA_DEMO_TRANSLATE=1[:im][:outgoing][:menu][:into][:prefs][:off][:languages][:nearby][:offer][:download][:downloading][:failed][:fetch]`**: the local
   chat translation on for the run (a viewer built with `--features
   translate`), never saved, with the model of
   `AURORA_TRANSLATE_MODEL` (without it nothing is translated and the status
@@ -10847,7 +10853,16 @@ Viewer's upload window.
   (Put the original back, Translate into ›, Translation settings…); `prefs`
   opens Preferences › Chat › Translation at frame 1260, its status line
   "Ready." once the model is loaded (the switch itself shows the saved
-  setting, off: the run turns it on without writing it). `off` turns
+  setting, off: the run turns it on without writing it). `into`, with
+  `menu`, opens Translate into › at frame 1240. `languages` (with any
+  model): the friend sends four short Spanish IMs instead, Tess and Nova
+  write Japanese and French nearby (their flags beside their names, and
+  their languages first in the nearby chat's Translate into ›; `nearby`
+  stays on that chat instead of the IM),
+  and the German line typed in their conversation at frame 1700 must come
+  out in Spanish, whatever the general outgoing language, and the friend's
+  name has the Spanish flag, whose tooltip names the language; the log says
+  "a resident's language learned". `off` turns
   translation off at frame 1500, once the lines are translated: the model
   is dropped (`translation: model dropped` in the log, then `memory given
   back` a second later: the working set is back to what it was before the

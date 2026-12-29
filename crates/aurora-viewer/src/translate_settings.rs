@@ -88,6 +88,11 @@ pub struct Settings {
     /// The language the field's button translates into (Aurora's; the last
     /// one chosen in its menu).
     pub outgoing_language: String,
+    /// The language each resident writes in is learned from their lines, for
+    /// the "automatic" language of a chat and the model (Aurora's).
+    pub recognize: bool,
+    /// Its flag beside their name.
+    pub flags: bool,
     /// The model file, on this PC; empty: none.
     pub model: String,
     /// The card that offers to download a model was shown and answered:
@@ -106,6 +111,8 @@ impl Default for Settings {
             skip_languages: Vec::new(),
             outgoing: true,
             outgoing_language: "en".to_owned(),
+            recognize: true,
+            flags: true,
             model: String::new(),
             download_offered: false,
             conversations: HashMap::new(),
@@ -168,6 +175,8 @@ mod tests {
             skip_languages: vec!["fr".into()],
             outgoing: false,
             outgoing_language: "ja".into(),
+            recognize: false,
+            flags: false,
             model: "models/hy-mt.gguf".into(),
             download_offered: true,
             conversations: [

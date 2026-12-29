@@ -24,7 +24,7 @@ use crate::hunyuan_dense;
 use crate::nllb;
 use crate::prompt::{
     END_OF_TEXT, GEMMA_END_OF_TURN, GEMMA_EOS, HY_EOS, HY_EOS_ALT, HY_EOT, HY7B_EOS, HY7B_EXTRA0, HY7B_EXTRA4, IM_END, THINK, THINK_END,
-    Template, chat_prompt_parts_with_skip, max_new_tokens, prompt_parts_for, split_emote,
+    Template, chat_prompt_parts_with_skip, max_new_tokens, prompt_parts_from, split_emote,
 };
 use crate::spm::SpmTokenizer;
 use crate::validate::{self, Discard};
@@ -441,6 +441,9 @@ pub fn tokenizer_beside(model_path: &Path) -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// The tokens a language's name may take ([`Engine::name_language`]).
+const LANGUAGE_ANSWER_TOKENS: usize = 8;
+
 impl Engine {
     /// Loads a Qwen2, Qwen3 or Gemma 3 GGUF model, or an NLLB-200 safetensors
     /// model (`model.safetensors` with `tokenizer.json` beside it).
@@ -652,18 +655,56 @@ impl Engine {
         self.tokenizer.encode_message(text)
     }
 
+    /// Whether the model's answers to [`Engine::name_language`] can be relied
+    /// on, as measured (`examples/speakers.rs`): TranslateGemma's can,
+    /// Hy-MT3 calls most languages English, the others were not measured.
+    pub fn names_languages(&self) -> bool {
+        self.template == Template::TranslateGemma && !matches!(self.model, Model::Nllb(_))
+    }
+
+    /// The model's own words on which language `text` is written in: a
+    /// name, or anything else (`Named::read`). None for NLLB, which only
+    /// translates, and when `keep_going` said to stop.
+    pub fn name_language(&mut self, text: &str, keep_going: &dyn Fn() -> bool) -> Result<Option<String>, Error> {
+        if matches!(self.model, Model::Nllb(_)) {
+            return Ok(None);
+        }
+        let (before, after) = crate::prompt::language_question_parts(self.template);
+        let mut prompt = self.tokenizer.encode_template(&before)?;
+        prompt.extend(self.tokenizer.encode_message(text)?);
+        prompt.extend(self.tokenizer.encode_template(&after)?);
+        if prompt.len() + LANGUAGE_ANSWER_TOKENS > self.context {
+            return Err(Error::TooLong(prompt.len()));
+        }
+        self.model.clear_kv_cache();
+        let input = Tensor::new(prompt.as_slice(), &self.device)?.unsqueeze(0)?;
+        let mut next = argmax(&self.model.forward(&input, 0)?)?;
+        let mut answer = Vec::with_capacity(LANGUAGE_ANSWER_TOKENS);
+        while !self.stop.contains(&next) && answer.len() < LANGUAGE_ANSWER_TOKENS {
+            if !keep_going() {
+                return Ok(None);
+            }
+            answer.push(next);
+            let input = Tensor::new(&[next], &self.device)?.unsqueeze(0)?;
+            next = argmax(&self.model.forward(&input, prompt.len() + answer.len() - 1)?)?;
+        }
+        Ok(Some(self.tokenizer.decode(&answer, true)?.trim().to_owned()))
+    }
+
     /// Translates one chat line into `target`, its `/me` kept out of the
     /// translation. `keep_going` is asked before each token: false stops
     /// the generation (`Translation::aborted`).
     pub fn translate(&mut self, message: &str, target: Language, keep_going: &dyn Fn() -> bool) -> Result<Translation, Error> {
-        self.translate_skipping(message, target, &[], keep_going)
+        self.translate_skipping(message, None, target, &[], keep_going)
     }
 
     /// Translates one chat line into `target`, asking the model and validator
-    /// to leave lines already in `skip` unchanged too.
+    /// to leave lines already in `skip` unchanged too. `known`: the language
+    /// its writer is known to use, for a line that does not say its own.
     pub fn translate_skipping(
         &mut self,
         message: &str,
+        known: Option<Language>,
         target: Language,
         skip: &[Language],
         keep_going: &dyn Fn() -> bool,
@@ -673,7 +714,7 @@ impl Engine {
         }
         let start = Instant::now();
         let (emote, body) = split_emote(message.trim());
-        let (before, after) = prompt_parts_for(self.template, body, target, skip);
+        let (before, after) = prompt_parts_from(self.template, body, known, target, skip);
         let message_ids = self.tokenizer.encode_message(body)?;
         let message_tokens = message_ids.len();
         let mut prompt = self.tokenizer.encode_template(&before)?;

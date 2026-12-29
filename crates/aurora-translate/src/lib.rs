@@ -22,6 +22,8 @@
 //! - `lang.rs`: the Legacy Viewer's 16 languages and their detection
 //!   (whatlang), which skips a line already in the target language and
 //!   checks more strictly the answer to a line that leans to it;
+//! - `speaker.rs`: the language a person writes in, from several lines;
+//! - `words.rs`: the everyday words that tell close languages apart;
 //! - `gemma3.rs`: quantized Gemma 3 / TranslateGemma GGUF loader;
 //! - `nllb.rs`: NLLB-200 (`M2M100`) safetensors encoder-decoder loader;
 //! - `spm.rs`: SentencePiece GGUF tokenizer (`tokenizer.ggml.model = "llama"`);
@@ -42,9 +44,11 @@ pub mod hunyuan_dense;
 pub mod lang;
 pub mod nllb;
 pub mod prompt;
+pub mod speaker;
 pub mod spm;
 pub mod threads;
 pub mod validate;
+pub mod words;
 pub mod worker;
 
 pub use engine::{Architecture, Engine, Error, Translation};

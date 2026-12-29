@@ -284,6 +284,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
                     super::super::profile::request_open_in(ui.ctx(), env.names, avatar);
                 }
                 crate::ui::staff::after_name(ui, p, crate::world::staff::mark(world, &avatar), 9.0);
+                super::translation::language_tag(ui, env, line);
             }
         });
         ui.spacing_mut().item_spacing.y = spacing;

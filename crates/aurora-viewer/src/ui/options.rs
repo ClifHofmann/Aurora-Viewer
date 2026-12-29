@@ -689,6 +689,12 @@ pub struct OptionsUi {
     pub translate_status: crate::ui::chat::translation::Status,
     #[cfg(feature = "translate")]
     pub translate_model_env: Option<String>,
+    /// How many residents' languages are known, and "Forget" clicked (taken
+    /// by the app).
+    #[cfg(feature = "translate")]
+    pub translate_known: usize,
+    #[cfg(feature = "translate")]
+    pub translate_forget: bool,
     /// The model downloaded in this demo run, used for the run alone.
     #[cfg(feature = "translate")]
     pub translate_model_session: Option<String>,

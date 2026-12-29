@@ -101,6 +101,8 @@ pub use reorder::Demo as ReorderDemo;
 pub(crate) mod select;
 pub(crate) mod sidebar;
 pub(crate) use sidebar::group_insignia;
+#[cfg(feature = "translate")]
+mod flags;
 pub mod snooze;
 mod stage;
 pub mod suggest;

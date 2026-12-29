@@ -1,5 +1,5 @@
 //! AURORA_DEMO_TRANSLATE=1[:im][:menu][:outgoing][:prefs][:off][:offer]
-//! [:download][:downloading][:failed][:fetch]: the local chat translation
+//! [:languages][:download][:downloading][:failed][:fetch]: the local chat translation
 //! for the run, never saved ("Translate incoming chat" is on in
 //! `translate::effective`, the model is `AURORA_TRANSLATE_MODEL`'s, or the
 //! one downloaded in the run).
@@ -15,6 +15,11 @@
 //! turns "Translate incoming chat" off for the run once the lines are
 //! translated (the model is dropped; not with `outgoing`, whose button keeps
 //! it ten minutes).
+//!
+//! `languages`: instead of the nearby lines, the friend writes short lines
+//! in Spanish, too short to be sure of one by one; the German line typed in
+//! their conversation is then translated into the language learned from them
+//! (nothing learned in the demo is kept).
 //!
 //! The model's download: `offer` shows the card that offers it (its answer
 //! kept for the run); `download` opens Preferences on the choice of a
@@ -51,6 +56,22 @@ const OFFER: u64 = 660;
 const DOWNLOAD: u64 = 700;
 const FETCH: u64 = 760;
 
+/// `languages`: the German line translated, once the model has said the
+/// friend's language.
+const LEARNED: u64 = 1700;
+
+/// The friend's lines of `languages`.
+const CASUAL: [&str; 4] = ["hola guapa", "me mandas un tp porfa", "ahora vuelvo", "donde compraste ese vestido"];
+
+/// What the others say nearby meanwhile, for their flags and the languages
+/// spoken there.
+const AROUND: [[&str; 2]; 4] = [
+    ["こんばんは！", "coucou tout le monde, vous allez bien ?"],
+    ["このドレスどこで買えますか？", "je reviens dans cinq minutes, attendez moi"],
+    ["とても綺麗ですね", "elle est vraiment trop belle ta maison"],
+    ["ありがとうございます", "on se retrouve à la plage ce soir ?"],
+];
+
 /// The German line of `outgoing`.
 const OUTGOING_TEXT: &str = "Hallo zusammen! Ich bin gleich wieder da, muss kurz was essen.";
 
@@ -75,6 +96,16 @@ pub fn off(frame: u64) -> bool {
 /// The button's menu opens (`menu`).
 pub fn menu() -> bool {
     flag("menu")
+}
+
+/// Its languages open too (`into`).
+pub fn into() -> bool {
+    flag("into")
+}
+
+/// The friend's language is learned (`languages`).
+pub fn languages() -> bool {
+    flag("languages")
 }
 
 /// Who says what, in order (not Violet Wolf: the demo's block list holds
@@ -130,26 +161,41 @@ fn said(from: Uuid, name: &str, text: &str) -> NetEvent {
     })
 }
 
+/// An IM of the friend.
+fn im(agent: Uuid, text: &str) -> NetEvent {
+    NetEvent::InstantMessage(InstantMessage {
+        from_agent_id: super::DEMO_FRIEND,
+        from_name: aurora_i18n::tr!("demo-orion-example").into(),
+        to_agent_id: agent,
+        dialog: 0,
+        session_id: Uuid::nil(),
+        message: text.into(),
+        offline: false,
+        from_group: false,
+        binary_bucket: Vec::new(),
+        timestamp: 0,
+    })
+}
+
 /// The events of `frame`.
 pub fn events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
-    if frame == IM {
-        return vec![NetEvent::InstantMessage(InstantMessage {
-            from_agent_id: super::DEMO_FRIEND,
-            from_name: aurora_i18n::tr!("demo-orion-example").into(),
-            to_agent_id: agent,
-            dialog: 0,
-            session_id: Uuid::nil(),
-            message: "Ciao! Ci vediamo stasera alla festa sulla spiaggia? Porto io la musica.".into(),
-            offline: false,
-            from_group: false,
-            binary_bucket: Vec::new(),
-            timestamp: 0,
-        })];
+    if frame == IM && !languages() {
+        return vec![im(agent, "Ciao! Ci vediamo stasera alla festa sulla spiaggia? Porto io la musica.")];
     }
     if frame < FIRST || !(frame - FIRST).is_multiple_of(STEP) {
         return Vec::new();
     }
     let at = ((frame - FIRST) / STEP) as usize;
+    if languages() {
+        let (Some(friend), Some([tess, nova])) = (CASUAL.get(at), AROUND.get(at)) else {
+            return Vec::new();
+        };
+        return vec![
+            im(agent, friend),
+            said(super::DEMO_TESS, "Tess Touch", tess),
+            said(super::DEMO_NOVA, aurora_i18n::tr!("demo-nova-example"), nova),
+        ];
+    }
     nearby()
         .into_iter()
         .nth(at)
@@ -170,7 +216,7 @@ pub enum Window {
 pub fn window(frame: u64) -> Option<Window> {
     match frame {
         OPEN => Some(Window::Conversations(None)),
-        SHOW_IM if flag("im") => Some(Window::Conversations(Some(super::DEMO_FRIEND))),
+        SHOW_IM if flag("im") || (languages() && !flag("nearby")) => Some(Window::Conversations(Some(super::DEMO_FRIEND))),
         PREFS if flag("prefs") => Some(Window::Preferences),
         DOWNLOAD if ["download", "downloading", "failed", "fetch"].into_iter().any(flag) => Some(Window::Download),
         _ => None,
@@ -218,7 +264,7 @@ pub fn offer(frame: u64) -> bool {
 /// The scenario's part in the conversations' state.
 pub fn frame(frame: u64, chat: &mut crate::ui::chat::ChatUi) {
     chat.translations.demo_menu = menu();
-    if frame == OUTGOING && flag("outgoing") {
+    if (frame == OUTGOING && flag("outgoing")) || (frame == LEARNED && languages()) {
         chat.translations.demo_outgoing = Some(OUTGOING_TEXT.to_owned());
     }
 }

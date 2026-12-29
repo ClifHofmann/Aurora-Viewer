@@ -951,7 +951,7 @@ fn translation(cx: &mut Cx) {
         );
         cx.keywords(&words).row(
             tr!("ui-options-translate-outgoing"),
-            tr!("ui-options-translate-outgoing-hint"),
+            tr!("ui-options-translate-outgoing-chat-hint"),
             &field!(translate.outgoing_language),
             |ui, s| {
                 ui.add_enabled_ui(s.translate.outgoing, |ui| {
@@ -969,6 +969,38 @@ fn translation(cx: &mut Cx) {
                     .inner
             },
         );
+        let off = !cx.s.translate.recognize;
+        cx.unfolded().toggle(
+            tr!("ui-options-translate-recognize"),
+            tr!("ui-options-translate-recognize-hint"),
+            &field!(translate.recognize),
+        );
+        cx.subs(off, |cx| {
+            cx.toggle(
+                tr!("ui-options-translate-flags"),
+                tr!("ui-options-translate-flags-hint"),
+                &field!(translate.flags),
+            );
+            cx.link_as("translate.known").row_with(
+                tr!("ui-options-translate-known"),
+                tr!("ui-options-translate-known-hint"),
+                &Nothing,
+                |ui, _, st, _| {
+                    use crate::ui::widgets::{ActionKind, action_button};
+                    ui.horizontal(|ui| {
+                        let known = tr!("ui-options-translate-known-count", count = st.translate_known as i64);
+                        ui.label(RichText::new(known).size(11.5).color(p.muted));
+                        let label = tr!("ui-options-translate-forget");
+                        ui.add_enabled_ui(st.translate_known > 0, |ui| {
+                            if action_button(ui, &p, "trash-filled", label, ActionKind::Flat, Vec2::new(0.0, 24.0)).clicked() {
+                                st.translate_forget = true;
+                            }
+                        });
+                    });
+                    false
+                },
+            );
+        });
         cx.keywords("gguf safetensors qwen gemma translategemma nllb download hugging face")
             .below()
             .row_with(

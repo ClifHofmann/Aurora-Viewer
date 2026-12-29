@@ -516,16 +516,9 @@ fn conversation_translation_menu(ui: &mut egui::Ui, p: &Palette, st: &mut ChatUi
         }
         if !group && rule.mode != ConversationMode::Never {
             menu::separator(ui, p);
+            let auto = st.translations.automatic(id);
             menu::submenu(ui, p, "language", aurora_i18n::tr!("ui-chat-translate-peer-language"), true, |ui| {
-                if menu::check(
-                    ui,
-                    p,
-                    "",
-                    aurora_i18n::tr!("ui-chat-translate-peer-auto"),
-                    rule.peer_language.is_none(),
-                    true,
-                ) && rule.peer_language.is_some()
-                {
+                if menu::check(ui, p, "", &auto, rule.peer_language.is_none(), true) && rule.peer_language.is_some() {
                     rule.peer_language = None;
                     changed = true;
                 }
