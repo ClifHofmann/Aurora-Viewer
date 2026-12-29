@@ -15,9 +15,23 @@
 //! Persisted settings types for local chat translation (`settings.rs`).
 //! Kept separate from `translate.rs` so builds without the `translate` Cargo
 //! feature still preserve the user's saved translation settings in `settings.json`.
+//!
+//! They are also kept in a file of their own ([`FILE`]), which wins at the
+//! start: a viewer that does not know them (a build of `main`) shares
+//! `settings.json` and writes it back without its `translate` part.
 
+use crate::atomic_file::Published;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The translation settings' own file, next to `settings.json`.
+pub const FILE: &str = "translation.json";
+
+/// [`FILE`] was there but could not be read at the start: this session never
+/// writes it.
+static UNREADABLE: AtomicBool = AtomicBool::new(false);
 
 /// The `TranslateLanguage` value that follows the interface language.
 pub const DEFAULT_LANGUAGE: &str = "default";
@@ -96,6 +110,43 @@ impl Default for Settings {
             download_offered: false,
             conversations: HashMap::new(),
         }
+    }
+}
+
+impl Settings {
+    /// The settings kept in their own file at `path`; `None` when there are
+    /// none (those of `settings.json` stay, and make the file at the next
+    /// save).
+    pub fn kept(path: &Path) -> Option<Settings> {
+        let bytes = match crate::atomic_file::read_published(path) {
+            Published::Bytes(bytes) => bytes,
+            Published::Absent => return None,
+            Published::Refused(e) => {
+                log::error!("{FILE} could not be read ({e}): this session never writes it");
+                UNREADABLE.store(true, Ordering::Relaxed);
+                return None;
+            }
+        };
+        let read = serde_json::from_slice(&bytes)
+            .ok()
+            .and_then(|value| crate::tolerant::from_value::<Settings>(value, FILE));
+        if read.as_ref().is_none_or(crate::tolerant::Read::repaired) {
+            log::warn!("{FILE} is damaged: a copy of it is kept");
+            crate::tolerant::backup_bytes(path, bytes);
+        }
+        read.map(|read| read.value)
+    }
+
+    /// The bytes of the file at `path`; `None` when it is not to be written:
+    /// unreadable at the start, or only defaults and no file yet (a viewer
+    /// whose user never translated).
+    pub fn to_keep(&self, path: &Path) -> Option<Vec<u8>> {
+        if UNREADABLE.load(Ordering::Relaxed) || (*self == Settings::default() && !path.exists()) {
+            return None;
+        }
+        serde_json::to_vec_pretty(self)
+            .map_err(|e| log::warn!("cannot serialize the translation settings: {e}"))
+            .ok()
     }
 }
 

@@ -3923,7 +3923,44 @@ impl Settings {
     }
 
     pub fn load() -> Settings {
-        Self::load_from(&Self::path())
+        Self::load_with_translation(&Self::path())
+    }
+
+    /// [`Self::load_from`], then the chat translation's settings of their
+    /// own file over those of this one, which a build that does not know
+    /// them writes without (`translate_settings.rs`).
+    fn load_with_translation(path: &Path) -> Settings {
+        let mut s = Self::load_from(path);
+        if let Some(kept) = crate::translate_settings::Settings::kept(&path.with_file_name(crate::translate_settings::FILE)) {
+            s.translate = kept;
+            #[cfg(feature = "translate")]
+            crate::translate::sanitize_settings(&mut s.translate);
+        }
+        s
+    }
+
+    /// The chat translation's settings of `self`, a copy from `to_saved`,
+    /// written to their own file next to `path` (a refused write kept in
+    /// `owed`). Not when settings.json was unreadable at the start: `self`
+    /// may then hold defaults the user never chose.
+    fn keep_translation(&self, owed: &'static crate::save_retry::OwedFiles, path: &Path) {
+        if self.save_blocked {
+            return;
+        }
+        let path = path.with_file_name(crate::translate_settings::FILE);
+        let translate = self.translate.clone();
+        crate::saves::replace(path.clone(), move || {
+            let Some(bytes) = translate.to_keep(&path) else {
+                return;
+            };
+            // most saves change another setting
+            if owed.owed(&path).is_none() && std::fs::read(&path).is_ok_and(|there| there == bytes) {
+                return;
+            }
+            if let Err(e) = owed.write(&path, bytes) {
+                log::warn!("cannot save the translation settings ({e}): kept, tried again later");
+            }
+        });
     }
 
     /// Whether the overlays are allowed, before anything else of the viewer
@@ -4969,6 +5006,7 @@ impl Settings {
         let copy = self.to_saved();
         copy.save_interface_account();
         let path = Self::path();
+        copy.keep_translation(&OWED, &path);
         crate::saves::replace(path.clone(), move || {
             copy.write_owed(&OWED, &path);
         });
@@ -4983,6 +5021,7 @@ impl Settings {
         self.save_autoresponse_account();
         let copy = self.to_saved();
         copy.save_interface_account();
+        copy.keep_translation(&OWED, &Self::path());
         copy.write_in_turn(&OWED, Self::path(), then);
     }
 
@@ -8764,6 +8803,66 @@ mod tests {
         assert_eq!(Settings::load_from(&refused).mfa_hash, "synthetic-legacy-authorization");
         OWED.finish();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A viewer that does not know the chat translation shares settings.json
+    /// and writes it back without those settings: their own file gives them
+    /// back at the next start of one that does.
+    #[test]
+    fn the_translation_settings_survive_a_viewer_that_does_not_know_them() {
+        use crate::translate_settings::{ConversationMode, ConversationRule, FILE};
+        static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-test-translation-retry", "settings");
+        let path = scratch_settings_file();
+        let own = path.with_file_name(FILE);
+        let save = |s: &Settings| {
+            let copy = s.to_saved();
+            copy.write_saved(&path);
+            copy.keep_translation(&OWED, &path);
+            assert!(crate::saves::wait_for(&own, std::time::Duration::from_secs(10)));
+        };
+        // never translated: no file of its own
+        save(&Settings::default());
+        assert!(!own.exists());
+
+        let mut settings = Settings::default();
+        settings.translate.incoming = true;
+        settings.translate.language = "de".into();
+        settings.translate.model = "models/a.gguf".into();
+        settings.translate.conversations.insert(
+            uuid::Uuid::from_u128(1),
+            ConversationRule {
+                mode: ConversationMode::Always,
+                peer_language: Some("es".into()),
+            },
+        );
+        save(&settings);
+
+        // the other viewer's save
+        let mut file = read_back(&path);
+        assert!(file.as_object_mut().expect("settings").remove("translate").is_some());
+        std::fs::write(&path, serde_json::to_vec(&file).expect("JSON")).expect("settings written");
+        assert!(!Settings::load_from(&path).translate.incoming, "gone from settings.json");
+        let reopened = Settings::load_with_translation(&path);
+        assert_eq!(reopened.translate, settings.translate);
+
+        // back to the defaults: kept too, not taken for an absent file
+        save(&Settings::default());
+        std::fs::write(&path, serde_json::to_vec(&settings).expect("JSON")).expect("settings written");
+        assert_eq!(Settings::load_with_translation(&path).translate, Settings::default().translate);
+
+        // damaged: settings.json's, and a copy kept
+        std::fs::write(&own, b"{ not JSON").expect("damaged file");
+        assert_eq!(Settings::load_with_translation(&path).translate, settings.translate);
+        // unreadable settings.json: these may be defaults nobody chose
+        std::fs::remove_file(&own).expect("file removed");
+        Settings {
+            save_blocked: true,
+            ..settings
+        }
+        .keep_translation(&OWED, &path);
+        assert!(crate::saves::wait_for(&own, std::time::Duration::from_secs(10)));
+        assert!(!own.exists());
+        let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
     #[test]
