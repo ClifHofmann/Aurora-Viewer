@@ -970,7 +970,7 @@ fn translation(cx: &mut Cx) {
             },
         );
         let off = !cx.s.translate.recognize;
-        cx.unfolded().toggle(
+        cx.toggle(
             tr!("ui-options-translate-recognize"),
             tr!("ui-options-translate-recognize-hint"),
             &field!(translate.recognize),
