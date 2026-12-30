@@ -1299,6 +1299,10 @@ The local chat translation (a proof of concept) is an optional feature, off
 by default and in the published builds:
 `cargo build --release -p aurora-viewer --features aurora-viewer/translate`
 (its test switches in [docs/TESTING.md](docs/TESTING.md)).
+`scripts/aurora-translate.bat` (Windows) and `scripts/aurora-translate.sh`
+(Linux) do it all from that one file: they check the tools, download the
+source beside them, build it and start the viewer, and update it when run
+again.
 
 ### macOS
 

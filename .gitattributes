@@ -5,6 +5,7 @@
 # Downloaded alone from GitHub's raw link (docs/DLSS.md), which serves the
 # stored bytes: kept with its CRLF line endings.
 scripts/aurora-dlss-updater.bat -text whitespace=cr-at-eol
+scripts/aurora-translate.bat -text whitespace=cr-at-eol
 
 # Shell scripts always get LF line endings: sh misreads a script with CRLF, and
 # a Windows checkout must not commit one that breaks the Linux launcher.
