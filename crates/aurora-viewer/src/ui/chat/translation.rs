@@ -147,8 +147,8 @@ pub struct Translations {
     pub outgoing: Language,
     /// Per-conversation overrides (`Service::frame` updates this each frame).
     pub conversations: HashMap<uuid::Uuid, crate::translate::EffectiveConversation>,
-    /// The language each resident writes in, as learned (`Service::frame`
-    /// updates this each frame). A private conversation has its resident's
+    /// The language each resident writes in in each conversation, as learned
+    /// (`Service::frame` updates this each frame). A private conversation has its resident's
     /// id; a group's or a conference's is no resident's, never in it.
     pub learned: std::sync::Arc<crate::translate::learned::Languages>,
     /// Who spoke last in each conversation.
@@ -210,12 +210,12 @@ impl Translations {
     fn peer_language(&self, conversation: Option<uuid::Uuid>) -> Option<Language> {
         let id = conversation?;
         let chosen = self.conversations.get(&id).and_then(|c| c.peer_language);
-        chosen.or_else(|| self.learned.get(&id).copied())
+        chosen.or_else(|| self.learned.of_resident(conversation, id))
     }
 
     /// "Automatic" for a conversation: the language learned, when it is.
     pub fn automatic(&self, conversation: uuid::Uuid) -> String {
-        match self.learned.get(&conversation) {
+        match self.learned.of_resident(Some(conversation), conversation) {
             Some(language) => aurora_i18n::tr!("ui-chat-translate-peer-learned", language = language.native_name()),
             None => aurora_i18n::tr!("ui-chat-translate-peer-auto").to_owned(),
         }
@@ -226,7 +226,7 @@ impl Translations {
     fn spoken_here(&self, conversation: Option<uuid::Uuid>) -> Vec<Language> {
         let mut found = Vec::new();
         for id in self.spoken.get(&conversation).into_iter().flatten() {
-            if let Some(&language) = self.learned.get(id)
+            if let Some(language) = self.learned.of_resident(conversation, *id)
                 && language != self.reader
                 && !found.contains(&language)
             {
@@ -423,19 +423,19 @@ fn shown_text(translation: &str, name: &str) -> (String, bool) {
     }
 }
 
-/// The language a line's writer is known to use, when it is not the
-/// reader's.
-fn foreign_writer(t: &Translations, line: &ChatLine) -> Option<Language> {
+/// The language the writer of a line of `conversation` is known to use there,
+/// when it is not the reader's.
+fn foreign_writer(t: &Translations, conversation: Option<uuid::Uuid>, line: &ChatLine) -> Option<Language> {
     // (nor a speaker `@shownames` hid: the tag would tell who it is)
     if !t.flags || !matches!(line.kind, ChatKind::Local(_) | ChatKind::Im) || line.anonymous() {
         return None;
     }
-    t.learned.get(&line.source).copied().filter(|&l| l != t.reader)
+    t.learned.of_resident(conversation, line.source).filter(|&l| l != t.reader)
 }
 
 /// After a name: the flag of the language its owner writes in, as learned.
 pub(super) fn language_tag(ui: &mut egui::Ui, env: &LineEnv, line: &ChatLine) {
-    let Some(language) = env.translations.and_then(|t| foreign_writer(t, line)) else {
+    let Some(language) = env.translations.and_then(|(t, here)| foreign_writer(t, here, line)) else {
         return;
     };
     // as tall as the capitals of the name beside it
@@ -453,7 +453,7 @@ const MARK: f32 = 13.0;
 
 /// Under a line's text: its translation, when it has come.
 pub(super) fn under_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, name: &str) {
-    let Some(translation) = env.translations.and_then(|t| t.shown(line)) else {
+    let Some(translation) = env.translations.and_then(|(t, _)| t.shown(line)) else {
         return;
     };
     let p = env.p;
@@ -480,7 +480,7 @@ pub(super) fn under_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, 
 /// The width a line's translation takes, for a bubble as wide as its widest
 /// content.
 pub(super) fn width(ui: &egui::Ui, env: &LineEnv, line: &ChatLine, name: &str, max: f32) -> f32 {
-    let Some(translation) = env.translations.and_then(|t| t.shown(line)) else {
+    let Some(translation) = env.translations.and_then(|(t, _)| t.shown(line)) else {
         return 0.0;
     };
     let (text, _) = shown_text(translation, name);
@@ -556,7 +556,7 @@ pub(super) fn button(ui: &egui::Ui, resp: &egui::Response, p: &Palette, st: &mut
             };
             let here = t.spoken_here(conversation);
             // (in a private conversation "Automatic" is that language)
-            if !here.is_empty() && conversation.is_none_or(|id| !t.learned.contains_key(&id)) {
+            if !here.is_empty() && conversation.is_none_or(|id| t.learned.of_resident(conversation, id).is_none()) {
                 crate::ui::menu::section(ui, p, aurora_i18n::tr!("ui-chat-translate-spoken-here"));
                 for language in here {
                     row(ui, language);
@@ -695,12 +695,12 @@ mod tests {
             reader: Language::German,
             ..Default::default()
         };
-        assert_eq!(foreign_writer(&t, &line(1, "Hola")), Some(Language::Spanish));
-        assert_eq!(foreign_writer(&t, &line(2, "Hallo")), None, "the reader's own");
-        assert_eq!(foreign_writer(&t, &line(3, "Hola")), None, "not known");
+        assert_eq!(foreign_writer(&t, None, &line(1, "Hola")), Some(Language::Spanish));
+        assert_eq!(foreign_writer(&t, None, &line(2, "Hallo")), None, "the reader's own");
+        assert_eq!(foreign_writer(&t, None, &line(3, "Hola")), None, "not known");
         let mut own = line(1, "Hola");
         own.kind = ChatKind::OWN;
-        assert_eq!(foreign_writer(&t, &own), None);
+        assert_eq!(foreign_writer(&t, None, &own), None);
     }
 
     #[test]
