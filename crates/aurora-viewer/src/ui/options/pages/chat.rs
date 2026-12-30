@@ -1092,6 +1092,18 @@ fn language_combo(ui: &mut egui::Ui, setting: &mut String, choices: &[(&'static 
     changed
 }
 
+/// The closed list of "Do not translate": the target language, whose lines
+/// always stay as they are, then the `others` ticked.
+#[cfg(feature = "translate")]
+fn skip_summary(target: aurora_translate::Language, others: &[aurora_translate::Language]) -> String {
+    let target = target.native_name();
+    match others {
+        [] => target.to_owned(),
+        [a] => format!("{target}, {}", a.native_name()),
+        [a, rest @ ..] => format!("{target}, {} (+{})", a.native_name(), rest.len()),
+    }
+}
+
 /// Incoming languages left untranslated in addition to the target language,
 /// chosen from a multi-select dropdown.
 #[cfg(feature = "translate")]
@@ -1102,12 +1114,7 @@ fn skip_languages_combo(ui: &mut egui::Ui, p: &crate::theme::Palette, s: &mut cr
         .into_iter()
         .filter(|&l| l != target && s.skip_languages.iter().any(|c| c == l.code()))
         .collect();
-    let summary = match chosen.as_slice() {
-        [] => aurora_i18n::tr!("ui-options-translate-skip-none").to_owned(),
-        [a] => a.native_name().to_owned(),
-        [a, b] => format!("{}, {}", a.native_name(), b.native_name()),
-        [a, b, rest @ ..] => format!("{}, {} (+{})", a.native_name(), b.native_name(), rest.len()),
-    };
+    let summary = skip_summary(target, &chosen);
     let mut changed = false;
     let resp = egui::ComboBox::from_id_salt(ui.scope_id().with("translate-skip-languages"))
         .width(COMBO_W)
@@ -1115,10 +1122,18 @@ fn skip_languages_combo(ui: &mut egui::Ui, p: &crate::theme::Palette, s: &mut cr
         .truncate()
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show_ui(ui, |ui| {
-            for language in Language::ALL.into_iter().filter(|&l| l != target) {
+            for language in Language::ALL {
                 let code = language.code();
-                let mut on = s.skip_languages.iter().any(|c| c == code);
                 let label = format!("{} ({})", language.native_name(), code);
+                if language == target {
+                    // ticked for good: left out, it looked like a language
+                    // the viewer does not know
+                    ui.add_enabled_ui(false, |ui| crate::ui::widgets::checkbox(ui, p, &mut true, label))
+                        .inner
+                        .on_disabled_hover_text(aurora_i18n::tr!("ui-options-translate-skip-target"));
+                    continue;
+                }
+                let mut on = s.skip_languages.iter().any(|c| c == code);
                 if crate::ui::widgets::checkbox(ui, p, &mut on, label).changed() {
                     if on {
                         s.skip_languages.push(code.to_owned());
@@ -1130,8 +1145,12 @@ fn skip_languages_combo(ui: &mut egui::Ui, p: &crate::theme::Palette, s: &mut cr
             }
         })
         .response;
-    if chosen.len() > 2 {
-        let all = chosen.iter().map(|l| l.native_name()).collect::<Vec<_>>().join(", ");
+    if chosen.len() > 1 {
+        let all = std::iter::once(&target)
+            .chain(&chosen)
+            .map(|l| l.native_name())
+            .collect::<Vec<_>>()
+            .join(", ");
         resp.on_hover_text(all);
     }
     changed
@@ -1945,4 +1964,88 @@ fn away_and_replies(cx: &mut Cx) {
             &field!(autoresponse.reject_friendship_text),
         );
     });
+}
+
+#[cfg(all(test, feature = "translate"))]
+mod skip_languages_tests {
+    use super::*;
+
+    fn text_center(shape: &egui::Shape, label: &str) -> Option<egui::Pos2> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos + t.galley.size() / 2.0),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_center(s, label)),
+            _ => None,
+        }
+    }
+
+    struct Page {
+        ctx: egui::Context,
+        s: crate::translate::Settings,
+        time: f64,
+    }
+
+    impl Page {
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.time += 0.1;
+            let p = crate::theme::Theme::default().palette();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(600.0, 700.0))),
+                time: Some(self.time),
+                events,
+                ..Default::default()
+            };
+            let s = &mut self.s;
+            crate::ui::login::test_output(self.ctx.run_ui(input, |ui| {
+                skip_languages_combo(ui, &p, s);
+            }))
+        }
+
+        fn find(&mut self, label: &str) -> Option<egui::Pos2> {
+            let out = self.frame(Vec::new());
+            out.shapes.iter().rev().find_map(|s| text_center(&s.shape, label))
+        }
+
+        fn click(&mut self, label: &str) {
+            let pos = self.find(label).unwrap_or_else(|| panic!("missing painted text: {label}"));
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            self.frame(vec![egui::Event::PointerMoved(pos)]);
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)]);
+            for _ in 0..4 {
+                self.frame(Vec::new());
+            }
+        }
+    }
+
+    #[test]
+    fn the_target_language_is_listed_and_cannot_be_unticked() {
+        let mut page = Page {
+            ctx: egui::Context::default(),
+            s: crate::translate::Settings {
+                language: "de".into(),
+                ..Default::default()
+            },
+            time: 0.0,
+        };
+        page.click("Deutsch");
+        assert!(page.find("Deutsch (de)").is_some());
+        page.click("Deutsch (de)");
+        assert!(page.s.skip_languages.is_empty());
+        page.click("English (en)");
+        assert_eq!(page.s.skip_languages, ["en"]);
+        assert!(page.find("Deutsch, English").is_some());
+    }
+
+    #[test]
+    fn the_closed_list_names_the_target_first() {
+        use aurora_translate::Language::{Dutch, English, French, German};
+        assert_eq!(skip_summary(German, &[]), "Deutsch");
+        assert_eq!(skip_summary(German, &[English]), "Deutsch, English");
+        assert_eq!(skip_summary(German, &[English, French, Dutch]), "Deutsch, English (+2)");
+    }
 }
