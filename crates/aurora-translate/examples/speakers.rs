@@ -4,7 +4,7 @@
 
 use aurora_translate::Language::{self, *};
 use aurora_translate::lang;
-use aurora_translate::speaker::{Named, Speaker};
+use aurora_translate::speaker::{Named, Speaker, in_known_language};
 
 /// Made-up casual lines of one person each. The last three are outside the
 /// viewer's languages: nothing should be learned.
@@ -599,5 +599,32 @@ fn main() {
             })
             .collect();
         eprintln!("{}: {}", expected.map_or("other", Language::code), pooled.join(" | "));
+    }
+    short_lines();
+}
+
+/// The lines whatlang is not sure of, read as those of a person known to
+/// write each language: how many of their own are left alone, and how many of
+/// the others' are too.
+fn short_lines() {
+    type Rule = fn(&str, Language) -> bool;
+    let rules: [(&str, Rule); 2] = [("best guess", lang::leans_to), ("known language", in_known_language)];
+    println!("\n| short line is in the writer's language by | own lines | other languages' |");
+    println!("|---|---|---|");
+    for (name, rule) in rules {
+        let (mut own, mut other) = ([0, 0], [0, 0]);
+        for known in Language::ALL.into_iter().filter(|&k| PEOPLE.iter().any(|(l, _)| *l == Some(k))) {
+            for (language, lines) in PEOPLE {
+                for line in lines
+                    .iter()
+                    .filter(|l| lang::has_translatable_text(l) && lang::confident(l).is_none())
+                {
+                    let count = if *language == Some(known) { &mut own } else { &mut other };
+                    count[0] += usize::from(rule(line, known));
+                    count[1] += 1;
+                }
+            }
+        }
+        println!("| {name} | {}/{} | {}/{} |", own[0], own[1], other[0], other[1]);
     }
 }

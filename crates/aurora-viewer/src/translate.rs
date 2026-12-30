@@ -249,7 +249,8 @@ pub fn skip(line: &ChatLine, target: Language, ignored: &[Language]) -> Option<S
 /// [`skip`] with a per-conversation override (`ConversationMode::Never` skips
 /// every line; `ConversationMode::Always` skips only non-chat / empty lines,
 /// never by detected language). `known`: the language its writer is known to
-/// use, which a line too short to be sure of is in when it leans to it.
+/// use, which a line too short to be sure of is in unless it says another
+/// (`speaker::in_known_language`).
 pub fn skip_with_mode(
     line: &ChatLine,
     target: Language,
@@ -277,7 +278,7 @@ pub fn skip_with_mode(
         ConversationMode::Never => Some(Skip::IgnoredLanguage),
         ConversationMode::Always => None,
         ConversationMode::Default => match aurora_translate::lang::confident(&line.text)
-            .or_else(|| known.filter(|&k| aurora_translate::lang::leans_to(&line.text, k)))
+            .or_else(|| known.filter(|&k| aurora_translate::speaker::in_known_language(&line.text, k)))
         {
             Some(lang) if lang == target => Some(Skip::InTarget),
             Some(lang) if ignored.contains(&lang) => Some(Skip::IgnoredLanguage),
@@ -1100,12 +1101,15 @@ mod tests {
     }
 
     #[test]
-    fn a_short_line_is_in_its_writers_language_when_it_leans_to_it() {
+    fn a_short_line_is_in_its_writers_language_unless_it_says_another() {
         let skip = |text, known| skip_with_mode(&line(ChatKind::Im, text), Language::German, &[], ConversationMode::Default, known);
         let short = "jo bin gleich wieder da";
         assert_eq!(skip(short, None), None, "too short to be sure of");
         assert_eq!(skip(short, Some(Language::German)), Some(Skip::InTarget));
         assert_eq!(skip(short, Some(Language::French)), None);
+        // loan words that pass for English
+        assert_eq!(skip("speedlights kicken", None), None);
+        assert_eq!(skip("speedlights kicken", Some(Language::German)), Some(Skip::InTarget));
         // the same person in another language is translated
         assert_eq!(skip("me mandas un tp porfa", Some(Language::German)), None);
     }

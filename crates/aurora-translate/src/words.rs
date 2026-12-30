@@ -64,6 +64,17 @@ pub fn any_of(text: &str, language: Language) -> bool {
         .any(|((l, _), weight)| *l == Some(language) && weight > 0.0)
 }
 
+/// How much the everyday words of `language` weigh in `text`, and those of
+/// the strongest other language.
+pub fn against(text: &str, language: Language) -> (f32, f32) {
+    let (mut own, mut other) = (0.0f32, 0.0f32);
+    for ((l, _), weight) in WORDS.iter().zip(weights(text)) {
+        let side = if *l == Some(language) { &mut own } else { &mut other };
+        *side = side.max(weight);
+    }
+    (own, other)
+}
+
 /// How much each language's words weigh in `text`.
 fn weights(text: &str) -> [f32; WORDS.len()] {
     let text = text.to_lowercase();

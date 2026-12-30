@@ -167,6 +167,30 @@ impl Speaker {
     }
 }
 
+/// The confidence from which whatlang's guess of another language counts
+/// against a line without everyday words (`examples/speakers.rs`).
+const FOREIGN_CONFIDENCE: f64 = 0.3;
+
+/// Whether a line too short to say its language surely
+/// (`lang::SKIP_CONFIDENCE`) is in `known`, the language its writer is known
+/// to use. Its everyday words decide; without any it is, unless whatlang
+/// names another language with some confidence: loan words and names
+/// ("speedlights kicken") pass for English on their letters alone.
+pub fn in_known_language(text: &str, known: Language) -> bool {
+    let text = lang::detection_text(text);
+    // (another script)
+    if lang::detect_among(&text, &[known]).is_none() {
+        return false;
+    }
+    let (own, other) = words::against(&text, known);
+    if own != other {
+        // (some words of its own keep a line whose letters lean to it)
+        return own > other || (own > 0.0 && lang::leans_to(&text, known));
+    }
+    lang::leans_to(&text, known)
+        || (own == 0.0 && lang::detect_among(&text, &Language::ALL).is_none_or(|d| d.confidence < FOREIGN_CONFIDENCE))
+}
+
 fn letters(text: &str) -> usize {
     text.chars().filter(|c| c.is_alphabetic()).count()
 }
@@ -280,6 +304,23 @@ mod tests {
         let mut german = Speaker::knowing(Language::German);
         hear(&mut german, &GERMAN);
         assert_eq!(german.question(), None);
+    }
+
+    #[test]
+    fn a_short_line_is_in_the_known_language_unless_it_says_another() {
+        for line in [
+            "speedlights kicken",
+            "ist ne lobby",
+            "handy game testen ? :)",
+            "feedback LL forum",
+            GERMAN[1],
+        ] {
+            assert!(in_known_language(line, Language::German), "{line}");
+        }
+        for line in ["love your hair", "me mandas un tp porfa", "bonsoir", "vienes al club", "спасибо"] {
+            assert!(!in_known_language(line, Language::German), "{line}");
+        }
+        assert!(in_known_language("me mandas un tp porfa", Language::Spanish));
     }
 
     #[test]

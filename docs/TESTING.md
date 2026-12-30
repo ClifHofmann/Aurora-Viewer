@@ -263,7 +263,8 @@ beside it, which wins at the start: a viewer that does not know them writes
 `settings.json` back without them. The languages learned from the
 residents' lines are in `translation_languages.json` (an avatar's id, a
 language, a day; no chat text). `cargo run -p aurora-translate --example
-speakers` measures how soon a language is learned and, with
+speakers` measures how soon a language is learned, how many short lines
+are taken for their writer's known language and, with
 `AURORA_TRANSLATE_MODEL`, how well that model names it.
 
 `AURORA_TRANSLATE_MODEL` names the model file of the local chat translation
