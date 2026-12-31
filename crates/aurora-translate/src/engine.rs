@@ -710,7 +710,7 @@ impl Engine {
         keep_going: &dyn Fn() -> bool,
     ) -> Result<Translation, Error> {
         if matches!(self.model, Model::Nllb(_)) {
-            return self.translate_nllb(message, target, skip, keep_going);
+            return self.translate_nllb(message, known, target, skip, keep_going);
         }
         let start = Instant::now();
         let (emote, body) = split_emote(message.trim());
@@ -769,6 +769,7 @@ impl Engine {
     fn translate_nllb(
         &mut self,
         message: &str,
+        known: Option<Language>,
         target: Language,
         skip: &[Language],
         keep_going: &dyn Fn() -> bool,
@@ -778,6 +779,7 @@ impl Engine {
         // NLLB cannot be instructed to leave a skipped language unchanged, so
         // drop a line detected as a skipped language at moderate confidence.
         if !skip.is_empty()
+            && !crate::lang::in_kanji(body, known)
             && let Some(d) = crate::lang::detect_among(body, &Language::ALL)
             && d.confidence >= validate::WRONG_LANGUAGE_CONFIDENCE
             && d.language.is_some_and(|l| skip.contains(&l))
@@ -795,7 +797,7 @@ impl Engine {
                 total: start.elapsed(),
             });
         }
-        let src_code = crate::lang::nllb_source_code(body, target);
+        let src_code = crate::lang::nllb_source_code(body, known, target);
         let tgt_code = target.nllb_code();
         let src_id = self.tokenizer.token_to_id(src_code).ok_or(Error::MissingToken(src_code))?;
         let tgt_id = self.tokenizer.token_to_id(tgt_code).ok_or(Error::MissingToken(tgt_code))?;

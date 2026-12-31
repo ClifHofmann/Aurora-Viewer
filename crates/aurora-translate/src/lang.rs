@@ -302,7 +302,11 @@ pub fn detect(text: &str) -> Option<Detection> {
 
 /// FLORES-200 / NLLB-200 source language token for `text` (using our 16
 /// languages plus common extra whatlang detections when reliable).
-pub fn nllb_source_code(text: &str, target: Language) -> &'static str {
+/// `known`: the language its writer is known to use ([`confident_from`]).
+pub fn nllb_source_code(text: &str, known: Option<Language>, target: Language) -> &'static str {
+    if in_kanji(text, known) {
+        return Language::Japanese.nllb_code();
+    }
     if let Some(d) = detect(text)
         && d.reliable
         && d.language.is_none()
@@ -373,6 +377,40 @@ pub fn confident(text: &str) -> Option<Language> {
     (d.confidence >= SKIP_CONFIDENCE).then_some(d.language?)
 }
 
+/// Characters of everyday Chinese that Japanese does not write: pronouns,
+/// particles and the simplified forms of common words.
+const CHINESE_ONLY: &str =
+    "你您们們这這哪吗嗎呢吧啊哦喔嘛啦呀咱她谢说說对沒么麼还還给让讓谁什很时间见开关门车东买卖现听话爱欢乐气认识觉样边过进远错钱饭";
+
+/// The most letters of a line in Han characters alone that may be Japanese:
+/// a longer sentence takes kana.
+const KANJI_LETTERS: usize = 8;
+
+/// Whether a line may as well be Japanese as Chinese: a few Han characters
+/// ("了解", "大丈夫"), none of them only Chinese. whatlang takes every line
+/// without kana for Chinese, at full confidence.
+pub fn maybe_kanji(text: &str) -> bool {
+    let text = detection_text(text);
+    text.chars().filter(|c| c.is_alphabetic()).count() <= KANJI_LETTERS
+        && !text.chars().any(|c| CHINESE_ONLY.contains(c))
+        && detect_among(&text, &Language::ALL).is_some_and(|d| d.language == Some(Language::Chinese))
+}
+
+/// Whether a line is Japanese written in Han characters alone: it may be, and
+/// its writer is known to use Japanese.
+pub fn in_kanji(text: &str, known: Option<Language>) -> bool {
+    known == Some(Language::Japanese) && maybe_kanji(text)
+}
+
+/// [`confident`] of a line whose writer is known to use `known`: the few Han
+/// characters of a Japanese writer are Japanese.
+pub fn confident_from(text: &str, known: Option<Language>) -> Option<Language> {
+    if in_kanji(text, known) {
+        return Some(Language::Japanese);
+    }
+    confident(text)
+}
+
 /// Whether whatlang's best guess among our languages is `target` or one of
 /// `skip`, at any confidence. On a short casual line the guess is under
 /// [`SKIP_CONFIDENCE`] but, when it names a language to leave alone, the
@@ -403,6 +441,31 @@ pub fn already_in(text: &str, target: Language) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_few_han_characters_of_a_japanese_writer_are_japanese() {
+        let japanese = Some(Language::Japanese);
+        for line in ["了解", "了解！", "了解w", "大丈夫", "今夜無理", "残念", "最高"] {
+            assert_eq!(confident(line), Some(Language::Chinese), "{line}");
+            assert_eq!(confident_from(line, japanese), japanese, "{line}");
+            assert_eq!(nllb_source_code(line, japanese, Language::German), "jpn_Jpan", "{line}");
+            // nothing known, or another language: as before
+            assert_eq!(confident_from(line, None), Some(Language::Chinese), "{line}");
+            assert_eq!(confident_from(line, Some(Language::Chinese)), Some(Language::Chinese), "{line}");
+            assert_eq!(nllb_source_code(line, None, Language::German), "zho_Hans", "{line}");
+        }
+        // Chinese by its characters, or too long to go without kana
+        for line in ["你好", "谢谢", "明天见", "今天天氣非常好我想去海邊"] {
+            assert_eq!(confident_from(line, japanese), Some(Language::Chinese), "{line}");
+        }
+        assert_eq!(
+            confident_from(
+                "Hey Leute, bin gleich wieder da, muss kurz was essen. Wer kommt nachher noch mit zur Party?",
+                japanese
+            ),
+            Some(Language::German)
+        );
+    }
 
     #[test]
     fn codes_follow_the_primary_subtag() {

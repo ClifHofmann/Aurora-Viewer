@@ -106,8 +106,10 @@ impl Speaker {
             None => read_together(self.lines.iter()),
             Some(known) => {
                 self.lines.len().checked_sub(SWITCH_LINES)?;
-                read_together(self.recent())
-                    .filter(|&new| new != known && self.recent().filter(|line| lang::leans_to(line, new)).count() * 2 > SWITCH_LINES)
+                read_together(self.recent()).filter(|&new| {
+                    let leaning = self.recent().filter(|line| lang::leans_to(line, new) && !leans(line, known));
+                    new != known && leaning.count() * 2 > SWITCH_LINES
+                })
             }
         }?;
         self.learn(heard);
@@ -123,7 +125,7 @@ impl Speaker {
         }
         let lines: Vec<&str> = match self.known {
             None => self.lines.iter().map(String::as_str).collect(),
-            Some(known) if self.recent().any(|line| lang::leans_to(line, known)) => return None,
+            Some(known) if self.recent().any(|line| leans(line, known)) => return None,
             Some(_) => self.recent().map(String::as_str).collect(),
         };
         let text = lines.join("\n");
@@ -191,6 +193,12 @@ pub fn in_known_language(text: &str, known: Language) -> bool {
         || (own == 0.0 && lang::detect_among(&text, &Language::ALL).is_none_or(|d| d.confidence < FOREIGN_CONFIDENCE))
 }
 
+/// Whether a line of a person known to use `known` leans to it
+/// (`lang::leans_to`, or Japanese in Han characters alone).
+fn leans(line: &str, known: Language) -> bool {
+    lang::leans_to(line, known) || lang::in_kanji(line, Some(known))
+}
+
 fn letters(text: &str) -> usize {
     text.chars().filter(|c| c.is_alphabetic()).count()
 }
@@ -198,9 +206,11 @@ fn letters(text: &str) -> usize {
 /// The language of lines read together, when they say it surely: by their
 /// everyday words, else by whatlang unless the words name a language outside
 /// our list. Never Danish by whatlang alone: Norwegian and Swedish pass for
-/// it with the same confidence (measured).
+/// it with the same confidence (measured). Nor Chinese from lines that may
+/// all be Japanese (`lang::maybe_kanji`).
 fn read_together<'a>(lines: impl Iterator<Item = &'a String>) -> Option<Language> {
-    let text = lines.map(String::as_str).collect::<Vec<_>>().join("\n");
+    let lines: Vec<&str> = lines.map(String::as_str).collect();
+    let text = lines.join("\n");
     match words::said(&text) {
         Said::Ours(language) => return Some(language),
         Said::Other => return None,
@@ -211,6 +221,9 @@ fn read_together<'a>(lines: impl Iterator<Item = &'a String>) -> Option<Language
     }
     let d = lang::detect_among(&text, &Language::ALL)?;
     let language = d.language.filter(|&l| l != Language::Danish)?;
+    if language == Language::Chinese && lines.iter().all(|line| lang::maybe_kanji(line)) {
+        return None;
+    }
     // (Finnish passes for German with a high confidence, without one of its
     // words)
     let written_so = language.wide_script() || (letters(&text) >= MIN_LETTERS && words::any_of(&text, language));
@@ -223,6 +236,21 @@ mod tests {
 
     fn hear(speaker: &mut Speaker, lines: &[&str]) -> Vec<Language> {
         lines.iter().filter_map(|line| speaker.hear(line)).collect()
+    }
+
+    #[test]
+    fn a_japanese_writers_kanji_do_not_make_them_chinese() {
+        let kanji = ["了解", "大丈夫", "最高", "今夜無理", "残念"];
+        let mut known = Speaker::knowing(Language::Japanese);
+        assert_eq!(hear(&mut known, &kanji), []);
+        assert_eq!(known.question(), None);
+        // unknown yet: no language, then their first line with kana says it
+        let mut new = Speaker::default();
+        assert_eq!(hear(&mut new, &["了解", "今から行くね"]), [Language::Japanese]);
+        // Chinese lines are still learned, and still change a language
+        assert_eq!(hear(&mut Speaker::default(), &["你好"]), [Language::Chinese]);
+        let chinese = ["你好", "你在哪里？", "我们去跳舞吧"];
+        assert_eq!(hear(&mut known, &chinese), [Language::Chinese]);
     }
 
     const GERMAN: [&str; 4] = [

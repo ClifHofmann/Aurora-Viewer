@@ -277,7 +277,7 @@ pub fn skip_with_mode(
     match mode {
         ConversationMode::Never => Some(Skip::IgnoredLanguage),
         ConversationMode::Always => None,
-        ConversationMode::Default => match aurora_translate::lang::confident(&line.text)
+        ConversationMode::Default => match aurora_translate::lang::confident_from(&line.text, known)
             .or_else(|| known.filter(|&k| aurora_translate::speaker::in_known_language(&line.text, k)))
         {
             Some(lang) if lang == target => Some(Skip::InTarget),
@@ -1116,6 +1116,23 @@ mod tests {
         assert_eq!(skip("speedlights kicken", Some(Language::German)), Some(Skip::InTarget));
         // the same person in another language is translated
         assert_eq!(skip("me mandas un tp porfa", Some(Language::German)), None);
+    }
+
+    #[test]
+    fn a_japanese_writers_kanji_are_not_skipped_as_chinese() {
+        let skip = |ignored, known| {
+            skip_with_mode(
+                &line(ChatKind::Im, "了解"),
+                Language::German,
+                &[ignored],
+                ConversationMode::Default,
+                known,
+            )
+        };
+        let japanese = Some(Language::Japanese);
+        assert_eq!(skip(Language::Chinese, None), Some(Skip::IgnoredLanguage));
+        assert_eq!(skip(Language::Chinese, japanese), None);
+        assert_eq!(skip(Language::Japanese, japanese), Some(Skip::IgnoredLanguage));
     }
 
     /// Residents are heard once each line, whoever they are: not ours, not

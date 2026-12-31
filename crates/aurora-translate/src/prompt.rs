@@ -149,7 +149,7 @@ pub fn prompt_parts_from(template: Template, body: &str, known: Option<Language>
         Template::ChatMl => chat_prompt_parts_with_skip(target, skip),
         Template::Gemma3 => gemma3_prompt_parts(target, skip),
         Template::TranslateGemma => {
-            let detected = crate::lang::confident(body)
+            let detected = crate::lang::confident_from(body, known)
                 .or_else(|| known.filter(|&k| crate::lang::detect_among(body, &[k]).is_some()))
                 .or_else(|| crate::lang::detect_among(body, &Language::ALL)?.language)
                 .filter(|&lang| lang != target && !skip.contains(&lang));
@@ -357,6 +357,9 @@ mod tests {
         // a line that says its language itself, or in another script
         assert_eq!(source("こんばんは！", Some(Language::Spanish)), Some(Language::Japanese));
         assert_ne!(source(short, Some(Language::Japanese)), Some(Language::Japanese));
+        // Han characters alone pass for Chinese, but not a Japanese writer's
+        assert_eq!(source("無理", Some(Language::Japanese)), Some(Language::Japanese));
+        assert_eq!(source("無理", None), Some(Language::Chinese));
     }
 
     #[test]

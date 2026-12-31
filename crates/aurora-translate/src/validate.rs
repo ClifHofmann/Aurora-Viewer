@@ -90,6 +90,12 @@ pub const MIN_LENGTH_RATIO: f32 = 0.5;
 pub const MAX_LENGTH_RATIO: f32 = 3.0;
 pub const LENGTH_SLACK: f32 = 8.0;
 
+/// The letters more a translation may take for each Han character of the
+/// original, for its first few: a word of one or two is a whole answer in
+/// Japanese and Chinese ("無理" → "Das ist leider nicht möglich.").
+pub const HAN_SLACK: f32 = 6.0;
+pub const HAN_SLACK_CHARS: usize = 4;
+
 /// Under this weighted length a translation's language is not checked: the
 /// detector guesses on a few words, and a short answer keeps names and chat
 /// abbreviations.
@@ -100,8 +106,12 @@ pub const DETECT_MIN_LEN: usize = 24;
 pub const WRONG_LANGUAGE_CONFIDENCE: f64 = 0.5;
 
 fn plausible_length(original: &str, translation: &str) -> bool {
+    let han = original
+        .chars()
+        .filter(|&c| matches!(c as u32, 0x3400..=0x9FFF | 0x20000..=0x3FFFF));
+    let slack = LENGTH_SLACK + han.take(HAN_SLACK_CHARS).count() as f32 * HAN_SLACK;
     let (a, b) = (weighted_len(original) as f32, weighted_len(translation) as f32);
-    b >= a * MIN_LENGTH_RATIO - LENGTH_SLACK && b <= a * MAX_LENGTH_RATIO + LENGTH_SLACK
+    b >= a * MIN_LENGTH_RATIO - LENGTH_SLACK && b <= a * MAX_LENGTH_RATIO + slack
 }
 
 /// The language the translation is confidently in, when it is not `target`.
@@ -319,6 +329,20 @@ mod tests {
     fn notes_around_a_short_line_are_too_long() {
         let answer = "Thanks! (Note: this is an informal way to say thank you in German, often used among friends.)";
         assert_eq!(check("Danke", answer, Language::English, false), Err(Discard::Length));
+    }
+
+    #[test]
+    fn a_few_han_characters_may_say_a_sentence() {
+        // the first two are TranslateGemma's answers (examples/context.rs)
+        for (original, answer) in [
+            ("今夜無理", "Ich kann das heute Abend nicht schaffen."),
+            ("今夜無理", "Nein, ich kann heute leider nicht kommen."),
+            ("無理", "Das ist leider nicht möglich."),
+        ] {
+            assert_eq!(check(original, answer, Language::German, false), Ok(()), "{answer}");
+        }
+        let note = "Unmöglich. (Hinweis: Dieser Ausdruck wird im Japanischen oft unter Freunden verwendet.)";
+        assert_eq!(check("無理", note, Language::German, false), Err(Discard::Length));
     }
 
     #[test]
